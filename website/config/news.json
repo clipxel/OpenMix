@@ -2,6 +2,12 @@
   "_comment": "Noticias de la portada, de la más nueva a la más vieja. tag: Próximamente, Novedad, Versión… link es opcional.",
   "news": [
     {
+      "date": "2026-12-02",
+      "tag": "Versión",
+      "title": "OpenMix 2.7.4: todos los formatos y arrastrar canciones",
+      "text": "OpenMix ahora abre prácticamente cualquier archivo de audio: WMA, Opus, Ogg, APE, WavPack, DSD, AC3, MKA, WebM y muchos más, en Mac, Windows y Linux. En Windows se suman M4A, AAC y ALAC. Podés arrastrar canciones y carpetas desde el Explorador o el Finder a la biblioteca o a una playlist. Cualquiera puede iniciar sesión con Google, y las carpetas de Drive compartidas por enlace se pueden agregar sin iniciar sesión. Además, las luces de los controladores ya no quedan prendidas después de borrar un hot cue."
+    },
+    {
       "date": "2026-11-25",
       "tag": "Versión",
       "title": "OpenMix 2.7.3: Google Drive más fluido y confiable",
