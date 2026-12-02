@@ -51,19 +51,25 @@ target_compile_definitions(OpenMix PRIVATE
 
 # Google Drive: the OAuth client of the OpenMix project, built in so "Iniciar sesión con Google" is one click.
 # Kept out of the public code: from the environment (CI secrets) or a private local file, one value per line:
-# google-oauth.local → line 1 the client id, line 2 the client secret.
+# google-oauth.local → line 1 the client id, line 2 the client secret, line 3 (optional) the API key
+# that opens folders shared by link without signing in.
 set(OPENMIX_GOOGLE_CLIENT_ID "$ENV{OPENMIX_GOOGLE_CLIENT_ID}")
 set(OPENMIX_GOOGLE_CLIENT_SECRET "$ENV{OPENMIX_GOOGLE_CLIENT_SECRET}")
-if(OPENMIX_GOOGLE_CLIENT_ID STREQUAL "" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/google-oauth.local")
-    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/google-oauth.local" OPENMIX_GOOGLE_OAUTH LIMIT_COUNT 2)
+set(OPENMIX_GOOGLE_API_KEY "$ENV{OPENMIX_GOOGLE_API_KEY}")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/google-oauth.local")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/google-oauth.local" OPENMIX_GOOGLE_OAUTH LIMIT_COUNT 3)
     list(LENGTH OPENMIX_GOOGLE_OAUTH n)
-    if(n EQUAL 2)
+    if(OPENMIX_GOOGLE_CLIENT_ID STREQUAL "" AND n GREATER_EQUAL 2)
         list(GET OPENMIX_GOOGLE_OAUTH 0 OPENMIX_GOOGLE_CLIENT_ID)
         list(GET OPENMIX_GOOGLE_OAUTH 1 OPENMIX_GOOGLE_CLIENT_SECRET)
+    endif()
+    if(OPENMIX_GOOGLE_API_KEY STREQUAL "" AND n GREATER_EQUAL 3)
+        list(GET OPENMIX_GOOGLE_OAUTH 2 OPENMIX_GOOGLE_API_KEY)
     endif()
 endif()
 string(STRIP "${OPENMIX_GOOGLE_CLIENT_ID}" OPENMIX_GOOGLE_CLIENT_ID)
 string(STRIP "${OPENMIX_GOOGLE_CLIENT_SECRET}" OPENMIX_GOOGLE_CLIENT_SECRET)
+string(STRIP "${OPENMIX_GOOGLE_API_KEY}" OPENMIX_GOOGLE_API_KEY)
 configure_file(Source/Library/GoogleDriveClient.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/GoogleDriveClient.h" @ONLY)
 target_include_directories(OpenMix PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/google-oauth.local")

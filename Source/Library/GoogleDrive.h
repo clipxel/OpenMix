@@ -34,6 +34,10 @@ public:
     static bool builtIn();
     void setClient (const juce::String& id, const juce::String& secret);
     bool isSignedIn() const                        { return refreshToken.isNotEmpty(); }
+    /** This build can open folders shared "anyone with the link" without signing in. */
+    static bool hasApiKey();
+    /** Linked folders can be read: signed in, or (for shared-by-link folders) through the API key. */
+    bool canRead() const                           { return isSignedIn() || hasApiKey(); }
     juce::String account() const                   { return accountEmail; }
 
     /** Opens the browser to sign in; `done` (message thread) with an error text or empty on success. */
@@ -87,6 +91,8 @@ public:
 private:
     juce::String accessToken();                     // background threads only
     juce::var getJson (const juce::String& url, juce::String& error);
+    /** Adds the user's token (header) or the API key (to the address); false when neither is there. */
+    bool authorise (juce::String& url, juce::String& headers);
     void load();
     void save() const;
 

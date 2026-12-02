@@ -44,6 +44,7 @@ juce::var postForm (const juce::String& url, const juce::String& body, juce::Str
 } // namespace
 
 bool GoogleDrive::builtIn()  { return juce::String (OPENMIX_GOOGLE_CLIENT_ID).isNotEmpty(); }
+bool GoogleDrive::hasApiKey() { return juce::String (OPENMIX_GOOGLE_API_KEY).isNotEmpty(); }
 
 GoogleDrive::GoogleDrive()  { load(); }
 GoogleDrive::~GoogleDrive() { *alive = false; pool.removeAllJobs (true, 3000); }
@@ -224,18 +225,31 @@ juce::String GoogleDrive::accessToken()
     return token;
 }
 
-juce::var GoogleDrive::getJson (const juce::String& url, juce::String& error)
+bool GoogleDrive::authorise (juce::String& url, juce::String& headers)
 {
-    const auto t = accessToken();
-    if (t.isEmpty()) { error = "Conectá Google Drive de nuevo"; return {}; }
+    // Signed in: the user's own access. Otherwise the project's API key, which reads what is shared
+    // "anyone with the link" (no account needed).
+    if (const auto t = accessToken(); t.isNotEmpty()) { headers = "Authorization: Bearer " + t; return true; }
+    if (! hasApiKey()) return false;
+    url << (url.containsChar ('?') ? "&" : "?") << "key=" << esc (OPENMIX_GOOGLE_API_KEY);
+    headers = {};
+    return true;
+}
+
+juce::var GoogleDrive::getJson (const juce::String& address, juce::String& error)
+{
+    auto url = address;
+    juce::String headers;
+    if (! authorise (url, headers)) { error = "Conectá Google Drive de nuevo"; return {}; }
     int status = 0;
     auto in = juce::URL (url).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                                     .withExtraHeaders ("Authorization: Bearer " + t)
+                                                     .withExtraHeaders (headers)
                                                      .withConnectionTimeoutMs (20000)
                                                      .withStatusCode (&status));
     if (in == nullptr) { error = "Sin conexión con Google Drive"; return {}; }
     const auto v = juce::JSON::parse (in->readEntireStreamAsString());
-    if (status == 404) error = juce::String::fromUTF8 ("No se encontró (o tu cuenta no tiene acceso)");
+    if (status == 404) error = isSignedIn() ? juce::String::fromUTF8 ("No se encontró (o tu cuenta no tiene acceso)")
+                                            : juce::String::fromUTF8 ("No se encontró: la carpeta tiene que estar compartida como «cualquier persona con el enlace», o iniciá sesión con Google");
     else if (status >= 400) error = v["error"]["message"].toString().isNotEmpty() ? v["error"]["message"].toString() : "Error de Google Drive (" + juce::String (status) + ")";
     return v;
 }
@@ -602,15 +616,16 @@ void GoogleDrive::download (const juce::String& fileId, const juce::File& dest, 
     (bulk ? bulkPool : pool).addJob ([this, fileId, dest, progress, done, alive = std::weak_ptr<bool> (alive)]
     {
         juce::String err;
-        const auto t = accessToken();
+        auto url = juce::String (api) + "files/" + esc (fileId) + "?alt=media&supportsAllDrives=true";
+        juce::String headers;
         bool ok = false;
-        if (t.isEmpty()) err = "Conectá Google Drive de nuevo";
+        if (! authorise (url, headers)) err = "Conectá Google Drive de nuevo";
         else
         {
             int status = 0;
-            auto in = juce::URL (juce::String (api) + "files/" + esc (fileId) + "?alt=media&supportsAllDrives=true")
+            auto in = juce::URL (url)
                           .createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                                  .withExtraHeaders ("Authorization: Bearer " + t)
+                                                  .withExtraHeaders (headers)
                                                   .withConnectionTimeoutMs (20000)
                                                   .withStatusCode (&status));
             if (in == nullptr || status >= 400) err = juce::String::fromUTF8 ("No se pudo bajar el tema de Google Drive");

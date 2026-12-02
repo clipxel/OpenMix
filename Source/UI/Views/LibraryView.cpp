@@ -266,7 +266,7 @@ public:
         for (auto& v : view.devices.volumes()) sig << "|" << v.getFullPathName();
         if (view.drive != nullptr)
         {
-            sig << "|drive:" << (view.drive->isSignedIn() ? 1 : 0);
+            sig << "|drive:" << (view.drive->isSignedIn() ? 1 : 0) << (view.drive->canRead() ? 1 : 0);
             for (auto& f : view.drive->folders()) sig << "," << f.id;
             sig << "|" << (int) view.driveListing.size();
         }
@@ -367,8 +367,10 @@ public:
                 return it;
             };
             if (! view.drive->isSignedIn())
-                gd->addSubItem (actionItem (juce::String::fromUTF8 ("Iniciar sesión con Google…"), [v = &view] { v->driveConnect(); }));
-            else
+                gd->addSubItem (actionItem (GoogleDrive::hasApiKey() ? juce::String::fromUTF8 ("Iniciar sesión con Google (tu propio Drive)…")
+                                                                     : juce::String::fromUTF8 ("Iniciar sesión con Google…"),
+                                            [v = &view] { v->driveConnect(); }));
+            if (view.drive->canRead())      // without signing in: folders shared "anyone with the link"
             {
                 if (! view.drive->folders().empty())
                 {
@@ -1455,7 +1457,7 @@ juce::String LibraryView::driveRootFor (const juce::String& folderId)
 
 void LibraryView::driveEnsureIndex (const juce::String& rootId, bool force)
 {
-    if (drive == nullptr || ! drive->isSignedIn() || drive->isIndexing (rootId)) return;
+    if (drive == nullptr || ! drive->canRead() || drive->isIndexing (rootId)) return;
     const auto idx = drive->index (rootId);
     constexpr juce::int64 hours = 6;
     const auto now = juce::Time::currentTimeMillis();

@@ -117,11 +117,16 @@ jobs:
         if: runner.os == 'Windows' && steps.ffcache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
-          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-x86asm --extra-ldflags=-static-libgcc > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
+          # Hilos de Windows y el runtime de MinGW adentro de cada DLL: nada que falte en otra PC.
+          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-x86asm --disable-pthreads --enable-w32threads \
+             --extra-ldflags="-static-libgcc -static" > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
           mkdir -p ffmpeg-out
           for f in avutil-60.dll swresample-6.dll avcodec-62.dll avformat-62.dll; do cp "ffi/bin/$f" ffmpeg-out/; done
-          # Solo DLLs del sistema: nada de MinGW que falte en otra PC.
-          objdump -p ffmpeg-out/*.dll | grep "DLL Name" | sort -u
+          objdump -p ffmpeg-out/*.dll | grep "DLL Name" | sort -u | tee deps.txt
+          # Solo DLLs de Windows o de FFmpeg mismo.
+          if grep -v -i -E "DLL Name: (kernel32|msvcrt|bcrypt|user32|advapi32|ole32|shell32|ws2_32|api-ms-win-[a-z0-9-]+|ucrtbase|avutil-60|avcodec-62|swresample-6|avformat-62)\.dll" deps.txt; then
+            echo "FFmpeg depende de una DLL que no trae Windows"; exit 1
+          fi
 
       - name: FFmpeg listo
         run: |
@@ -143,6 +148,7 @@ jobs:
         env:
           OPENMIX_GOOGLE_CLIENT_ID: ${{ secrets.OPENMIX_GOOGLE_CLIENT_ID }}
           OPENMIX_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENMIX_GOOGLE_CLIENT_SECRET }}
+          OPENMIX_GOOGLE_API_KEY: ${{ secrets.OPENMIX_GOOGLE_API_KEY }}
         if: runner.os == 'Windows'
         run: |
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOPENMIX_ASIO_SDK="$(pwd -W)/external/ASIOSDK" -DOPENMIX_ONNXRUNTIME_LIB="$ORT_LIB" -DOPENMIX_FFMPEG_LIB_DIR="$FF_DIR"
@@ -153,6 +159,7 @@ jobs:
         env:
           OPENMIX_GOOGLE_CLIENT_ID: ${{ secrets.OPENMIX_GOOGLE_CLIENT_ID }}
           OPENMIX_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENMIX_GOOGLE_CLIENT_SECRET }}
+          OPENMIX_GOOGLE_API_KEY: ${{ secrets.OPENMIX_GOOGLE_API_KEY }}
         if: runner.os != 'Windows'
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then brew list ninja >/dev/null 2>&1 || brew install ninja; fi
