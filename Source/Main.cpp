@@ -59,7 +59,7 @@ public:
     {
         // Headless tools may run next to the open app; the app itself stays single-instance.
         const auto cl = getCommandLineParameters();
-        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
+        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -276,6 +276,15 @@ public:
             auto args = juce::StringArray::fromTokens (commandLine, true);
             const auto i = args.indexOf ("--build-library");
             setApplicationReturnValue (om::buildMappingLibrary (juce::File (args[i + 1].unquoted()), juce::File (args[i + 2].unquoted())));
+            quit();
+            return;
+        }
+
+        if (commandLine.contains ("--simulate-library"))
+        {
+            auto args = juce::StringArray::fromTokens (commandLine, true);
+            const auto i = args.indexOf ("--simulate-library");
+            setApplicationReturnValue (om::simulateLibrary (args[i + 1].unquoted()));
             quit();
             return;
         }

@@ -1283,7 +1283,7 @@ void LibraryView::paint (juce::Graphics& g)
         left << "  ·  filtro: \""_u << search.getText() << "\"";
     Text::draw (g, left, st, font (Type::label), colour (Col::textTertiary));
 
-    juce::String right = driveStatus.isNotEmpty() ? driveStatus : devices.lastError();
+    juce::String right = dropStatus.isNotEmpty() ? dropStatus : driveStatus.isNotEmpty() ? driveStatus : devices.lastError();
     if (right.isEmpty())
     {
         if (library.isScanning()) right << juce::String::fromUTF8 ("Escaneando carpetas…   ");
@@ -1295,6 +1295,17 @@ void LibraryView::paint (juce::Graphics& g)
 
 void LibraryView::paintOverChildren (juce::Graphics& g)
 {
+    if (fileDragOver)
+    {
+        g.setColour (accent().withAlpha (0.12f));
+        g.fillRect (getLocalBounds());
+        g.setColour (accent());
+        g.drawRect (getLocalBounds(), 2);
+        Text::draw (g, source.kind == Source::Kind::playlist ? juce::String::fromUTF8 ("Soltá para agregar a la colección y a esta playlist")
+                                                             : juce::String::fromUTF8 ("Soltá para agregar a la colección"),
+                    getLocalBounds().toFloat(), font (Type::title, Weight::semibold), colour (Col::textPrimary), juce::Justification::centred);
+        return;
+    }
     // The controller's browse knob moves through the sidebar: an accent frame around it.
     if (showSidebar && browseSidebar)
     {
@@ -1693,6 +1704,63 @@ void LibraryView::driveSaveFolder (const juce::String& folderId)
             driveStatus = juce::String::fromUTF8 ("Google Drive: descargando la carpeta…");
             repaint (statusArea);
         }));
+}
+
+//==============================================================================
+bool LibraryView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+        if (juce::File (f).isDirectory() || Library::isAudioFile (juce::File (f)))
+            return true;
+    return false;
+}
+
+void LibraryView::filesDropped (const juce::StringArray& files, int, int)
+{
+    fileDragOver = false;
+    juce::StringArray added;
+    int folders = 0, skipped = 0;
+    const bool toPlaylist = source.kind == Source::Kind::playlist;
+    auto addSong = [&] (const juce::File& f)
+    {
+        if (! Library::isAudioFile (f) || f.getFileName().startsWith (".")) { ++skipped; return; }
+        if (auto t = library.addFile (f)) added.add (t->file.getFullPathName());
+        else ++skipped;
+    };
+    for (auto& path : files)
+    {
+        const juce::File f (path);
+        if (f.isDirectory())
+        {
+            ++folders;
+            if (toPlaylist)                       // the playlist gets the folder's songs
+            {
+                int n = 0;
+                for (const auto& e : juce::RangedDirectoryIterator (f, true, "*", juce::File::findFiles))
+                {
+                    if (++n > 20000) break;
+                    if (Library::isAudioFile (e.getFile()) && ! e.getFile().getFileName().startsWith (".")) addSong (e.getFile());
+                }
+            }
+            library.addFolder (f);                // watched: new songs in it come in too
+        }
+        else
+            addSong (f);
+    }
+    if (toPlaylist && ! added.isEmpty())
+        library.addToPlaylist (source.index, added);
+
+    juce::String note;
+    if (! added.isEmpty()) note << added.size() << (added.size() == 1 ? juce::String::fromUTF8 (" tema agregado") : juce::String::fromUTF8 (" temas agregados"));
+    if (folders > 0 && ! toPlaylist) note << (note.isEmpty() ? "" : "  ·  ") << folders << (folders == 1 ? juce::String::fromUTF8 (" carpeta agregada (se está escaneando)") : juce::String::fromUTF8 (" carpetas agregadas (se están escaneando)"));
+    if (skipped > 0) note << (note.isEmpty() ? "" : "  ·  ") << skipped << juce::String::fromUTF8 (" no son audio");
+    dropStatus = note;
+    repaint();
+    juce::Component::SafePointer<LibraryView> safe (this);
+    juce::Timer::callAfterDelay (8000, [safe, note]
+    {
+        if (safe != nullptr && safe->dropStatus == note) { safe->dropStatus.clear(); safe->repaint(); }
+    });
 }
 
 } // namespace om

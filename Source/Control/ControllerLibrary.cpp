@@ -240,6 +240,20 @@ std::optional<std::pair<juce::String, std::vector<MidiBinding>>> ControllerLibra
     return std::nullopt;
 }
 
+std::vector<std::pair<juce::String, std::vector<MidiBinding>>> ControllerLibrary::allBundled()
+{
+    std::vector<std::pair<juce::String, std::vector<MidiBinding>>> out;
+    if (auto* arr = bundledLibrary()["mappings"].getArray())
+        for (auto& m : *arr)
+        {
+            std::vector<MidiBinding> bindings;
+            if (auto* b = m["bindings"].getArray())
+                for (auto& v : *b) bindings.push_back (MidiBinding::fromVar (v));
+            out.emplace_back (m["name"].toString(), std::move (bindings));
+        }
+    return out;
+}
+
 ControllerLibrary::Result ControllerLibrary::lookup (const juce::String& deviceName)
 {
     if (auto found = findBundled (deviceName))

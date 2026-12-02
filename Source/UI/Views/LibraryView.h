@@ -14,6 +14,7 @@ class AudioEngine;
 
 /** Library browser: source tree, search, high-density track table, status line. */
 class LibraryView : public juce::Component,
+                    public juce::FileDragAndDropTarget,
                     private juce::ChangeListener,
                     private juce::TableListBoxModel,
                     private juce::TextEditor::Listener
@@ -55,6 +56,12 @@ public:
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+
+    /** Songs or folders dragged from Finder / Explorer: into the collection (and the playlist shown). */
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override  { fileDragOver = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override              { fileDragOver = false; repaint(); }
+    void filesDropped (const juce::StringArray&, int, int) override;
 
     struct Source
     {
@@ -149,6 +156,8 @@ private:
     bool showSidebar = true;
     bool browseSidebar = false;      // the browse knob moves through the sidebar instead of the tracks
     juce::String lastStatus;
+    juce::String dropStatus;         // what a drop from Finder / Explorer added
+    bool fileDragOver = false;
     std::array<juce::String, 4> deckPaths;      // AudioEngine::numDecks
     juce::StringArray playedThisSession;
 

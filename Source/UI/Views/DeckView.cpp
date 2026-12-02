@@ -1399,15 +1399,19 @@ void DeckView::paintOverChildren (juce::Graphics& g)
 //==============================================================================
 bool DeckView::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    return files.size() == 1 && Library::isAudioFile (juce::File (files[0]));
+    for (auto& f : files)
+        if (Library::isAudioFile (juce::File (f))) return true;
+    return false;
 }
 
 void DeckView::filesDropped (const juce::StringArray& files, int, int)
 {
     dragOver = false;
     repaint();
-    if (onLoadRequest && files.size() > 0)
-        onLoadRequest (juce::File (files[0]));
+    // Several files at once (or with other files mixed in): the first song goes to this deck.
+    if (onLoadRequest)
+        for (auto& f : files)
+            if (Library::isAudioFile (juce::File (f))) { onLoadRequest (juce::File (f)); break; }
 }
 
 bool DeckView::isInterestedInDragSource (const SourceDetails& d)

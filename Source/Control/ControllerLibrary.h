@@ -76,6 +76,8 @@ public:
     bool restoreLibraryMapping (const juce::String& deviceName);
     /** The mapping that ships inside OpenMix for this controller name, if any: (its name, bindings). */
     static std::optional<std::pair<juce::String, std::vector<MidiBinding>>> findBundled (const juce::String& deviceName);
+    /** Every mapping that ships inside OpenMix: (its name, bindings) — for the controller simulation. */
+    static std::vector<std::pair<juce::String, std::vector<MidiBinding>>> allBundled();
     /** The messages that ask this controller where its faders and knobs are ("state_request" in the library),
         sent when it connects so OpenMix starts where the controller is. */
     static std::vector<juce::MidiMessage> stateRequestFor (const juce::String& deviceName);

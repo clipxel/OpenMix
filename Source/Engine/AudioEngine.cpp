@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "WindowsDecoder.h"
 #include "../Common/Strings.h"
 #include "../Library/Volumes.h"
 #include "../Library/Library.h"
@@ -220,6 +221,9 @@ std::unique_ptr<juce::AudioFormatReader> AudioEngine::openAudio (juce::AudioForm
                 if (r->lengthInSamples > 0 && r->sampleRate > 0) return std::unique_ptr<juce::AudioFormatReader> (r);
                 delete r;
             }
+    // Windows: M4A / AAC / ALAC and anything else the system itself plays.
+    if (auto r = WindowsDecoder::open (file))
+        if (r->lengthInSamples > 0 && r->sampleRate > 0) return r;
     return nullptr;
 }
 

@@ -23,6 +23,9 @@ namespace om
 
     /** Simulates every control of these controller mappings (see SelfTest.cpp). */
     int simulateControllers (const std::vector<MappingImport::Source>&, const juce::String& only);
+    /** Intensive simulation of every mapping that ships inside OpenMix: every control, SHIFT layers,
+        the decks reacting, lights on and off (also around SHIFT), jog and pitch. */
+    int simulateLibrary (const juce::String& only);
 
     /** Builds Resources/mappings/library.json from a folder of mapping files (see SelfTest.cpp). */
     int buildMappingLibrary (const juce::File& sourceFolder, const juce::File& outFile);

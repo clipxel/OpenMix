@@ -1,5 +1,6 @@
 #include "SelfTest.h"
 #include "../Engine/AudioEngine.h"
+#include "../Engine/WindowsDecoder.h"
 #include "../Control/Actions.h"
 #include "../Control/MidiEngine.h"
 #include "../Control/ControllerLibrary.h"
@@ -23,6 +24,8 @@
 #include "../Engine/ChannelStrip.h"
 #include "../Common/Strings.h"
 #include "../UI/Views/DeckView.h"
+#include "../UI/Views/LibraryView.h"
+#include "../Library/DeviceMonitor.h"
 
 namespace om
 {
@@ -2230,6 +2233,42 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             dir.deleteRecursively();
         }
 
+        // M4A (AAC and ALAC): macOS through Core Audio, Windows through Media Foundation. Linux has
+        // no decoder for them.
+        {
+            const auto data = juce::File (__FILE__).getSiblingFile ("data");
+            juce::String detail;
+            bool ok = data.isDirectory();
+           #if ! JUCE_LINUX
+            for (auto* name : { "tone-aac.m4a", "tone-alac.m4a" })
+            {
+                juce::AudioFormatManager fm;
+                AudioEngine::registerFormats (fm);
+                const auto r = AudioEngine::openAudio (fm, data.getChildFile (name));
+                double seconds = 0.0;
+                float peakL = 0.0f, peakR = 0.0f;
+                if (r != nullptr && r->sampleRate > 0)
+                {
+                    seconds = (double) r->lengthInSamples / r->sampleRate;
+                    juce::AudioBuffer<float> b (2, (int) r->lengthInSamples);
+                    r->read (&b, 0, b.getNumSamples(), 0, true, true);
+                    peakL = b.getMagnitude (0, 0, b.getNumSamples());
+                    peakR = b.getMagnitude (1, 0, b.getNumSamples());
+                }
+                ok = ok && r != nullptr && std::abs (seconds - 2.0) < 0.1 && peakL > 0.25f && peakR > 0.25f;
+                detail << name << ": " << juce::String (seconds, 2) << " s, pico " << juce::String (peakL, 2) << "/" << juce::String (peakR, 2) << "  ";
+            }
+           #endif
+            // The in-memory reader Windows uses, on every system.
+            std::vector<float> pcm { 0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f };
+            const auto mem = WindowsDecoder::fromInterleaved (pcm, 2, 44100.0);
+            juce::AudioBuffer<float> mb (2, 4);
+            if (mem != nullptr) mem->read (&mb, 0, 4, 0, true, true);
+            ok = ok && mem != nullptr && mem->lengthInSamples == 3 && std::abs (mb.getSample (0, 2) - 0.3f) < 1e-6f
+                 && std::abs (mb.getSample (1, 1) + 0.2f) < 1e-6f && mb.getSample (0, 3) == 0.0f;
+            rep.check (ok, "Formatos: M4A con AAC y con ALAC se abren (en Windows con los decodificadores del sistema)"_u, detail);
+        }
+
         // Stems: the separation arithmetic with stand-in networks (no model needed).
         {
             auto errDb = [] (const float* a, const std::vector<float>& ref)
@@ -2492,6 +2531,48 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             b.setPlaying (false);
             a.setPlaying (false);
         }
+    }
+
+    {
+        // Songs and folders dragged from Finder / Explorer onto the library: into the collection, and
+        // into the playlist shown; a folder becomes a watched folder. Several files on a deck: the
+        // first song loads.
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        Library lib (fm);
+        DeviceMonitor monitor;
+        LibraryView view (lib, engine, monitor);
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("openmix-arrastre");
+        dir.deleteRecursively();
+        dir.getChildFile ("sub").createDirectory();
+        const auto s1 = dir.getChildFile ("uno.wav"), s2 = dir.getChildFile ("sub").getChildFile ("dos.WAV"), txt = dir.getChildFile ("nota.txt");
+        trackA.copyFileTo (s1);
+        trackA.copyFileTo (s2);
+        txt.replaceWithText ("x");
+        const int list = lib.createPlaylist ("Arrastre");
+        view.selectSource ({ LibraryView::Source::Kind::playlist, list });
+        const bool wants = view.isInterestedInFileDrag ({ txt.getFullPathName(), s1.getFullPathName() })
+                           && ! view.isInterestedInFileDrag ({ txt.getFullPathName() });
+        view.filesDropped ({ s1.getFullPathName(), txt.getFullPathName(), dir.getChildFile ("sub").getFullPathName() }, 0, 0);
+        const auto& paths = lib.playlists()[(size_t) list].paths;
+        const bool inPlaylist = paths.size() == 2 && paths.contains (s1.getFullPathName()) && paths.contains (s2.getFullPathName());
+        const bool inCollection = lib.find (s1.getFullPathName()) != nullptr && lib.find (s2.getFullPathName()) != nullptr
+                                  && lib.find (txt.getFullPathName()) == nullptr;
+        view.selectSource ({ LibraryView::Source::Kind::collection });
+        view.filesDropped ({ dir.getFullPathName() }, 0, 0);
+        const bool watched = lib.folders().contains (dir);
+        DeckView deckView (engine, 0);
+        juce::File loaded;
+        deckView.onLoadRequest = [&loaded] (const juce::File& f) { loaded = f; };
+        const bool deckWants = deckView.isInterestedInFileDrag ({ txt.getFullPathName(), s2.getFullPathName(), s1.getFullPathName() });
+        deckView.filesDropped ({ txt.getFullPathName(), s2.getFullPathName(), s1.getFullPathName() }, 0, 0);
+        rep.check (wants && inPlaylist && inCollection && watched && deckWants && loaded == s2,
+                   "Arrastrar desde el explorador: temas y carpetas a la colección y a la playlist; varios archivos a un deck"_u,
+                   juce::String ((int) wants) + juce::String ((int) inPlaylist) + juce::String ((int) inCollection) + juce::String ((int) watched)
+                       + juce::String ((int) deckWants) + " " + loaded.getFileName());
+        lib.removeFolder (dir);
+        lib.deletePlaylist (list);
+        dir.deleteRecursively();
     }
 
     {
@@ -2918,6 +2999,13 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
                    "MCX8000: encabezado, pantalla derecha y empaquetado SysEx");
     }
 
+    std::cout << "== Todos los controladores incluidos (simulación intensiva)" << std::endl;
+    {
+        const int controllersFailed = simulateLibrary ({});
+        rep.check (controllersFailed == 0,
+                   "Controladores incluidos: cada control responde, SHIFT no se cruza, los decks reaccionan y las luces se prenden y apagan"_u);
+    }
+
     std::cout << "== Luces del controlador" << std::endl;
     {
         DeckView view (engine, 1);
@@ -2963,6 +3051,32 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
         lights.tick();
         rep.check (followsColour && emptySample && restored && padValue == 1,
                    "MCX8000: mismo color que OpenMix y apagado al cambiar de modo o borrar el hot cue"_u);
+
+        // Deleting with SHIFT held: the unit ignores the light meanwhile and may repaint its own
+        // colour after SHIFT is released. The off value goes out again shortly after.
+        MidiBinding shift; shift.device = "Test"; shift.channel = 2; shift.kind = MidiBinding::Kind::note;
+        shift.number = 99; shift.action = "shift"; shift.deck = -1; shift.ledOut = false;
+        mapping.push_back (shift);
+        lights.setBindings (mapping);
+        d2.hotCue (0);
+        d2.hotCueRelease (0);
+        lights.tick();
+        const bool lit = padValue == colour;
+        lights.inject ("Test", juce::MidiMessage::noteOn (2, 99, (juce::uint8) 127));
+        lights.tick();
+        d2.clearHotCue (0);
+        lights.tick();
+        lights.inject ("Test", juce::MidiMessage::noteOff (2, 99));
+        lights.tick();
+        padValue = -1;                                   // the unit repaints its old colour: unknown here
+        juce::Thread::sleep (180);
+        lights.tick();
+        const bool againSoon = padValue == 1;
+        padValue = -1;
+        juce::Thread::sleep (360);
+        lights.tick();
+        rep.check (lit && againSoon && padValue == 1,
+                   "Luces: al soltar SHIFT se reenvían otra vez poco después (hot cue borrado queda apagado)"_u);
     }
 
     {
@@ -3784,6 +3898,376 @@ int simulateControllers (const std::vector<MappingImport::Source>& sources, cons
         if (problems.size() > 12) print ("          … y " + juce::String (problems.size() - 12) + " más");
     }
     print ("\n" + juce::String (clean) + " de " + juce::String (controllers) + juce::String::fromUTF8 (" controladores sin fallas"));
+    scratch.deleteRecursively();
+    Library::setDataFolderOverride (previousData);
+    return clean == controllers && controllers > 0 ? 0 : 1;
+}
+
+//==============================================================================
+/** Intensive simulation of every mapping that ships inside OpenMix, with the pads and lights wired
+    as in the app (one DeckView per deck): every control on its layer, SHIFT isolation, the decks
+    really reacting on every deck the controller drives, lights that turn on and off (also when a hot
+    cue is deleted with SHIFT held), no light flicker, every light off at exit, plus jog and pitch
+    measurements compared across controllers. */
+int simulateLibrary (const juce::String& only)
+{
+    auto print = [] (const juce::String& s) { std::cout << s.toRawUTF8() << std::endl; };
+    const auto previousData = Library::dataFolder();
+    const auto scratch = juce::File::createTempFile ("om-simlib");
+    scratch.createDirectory();
+    Library::setDataFolderOverride (scratch);
+
+    struct Measure { juce::String name; double jog = 0.0; int pitchSign = 0; };
+    std::vector<Measure> measures;
+    std::map<juce::String, int> categories;
+    int controllers = 0, clean = 0, bindingsTotal = 0, fourDeck = 0;
+
+    for (auto& [name, bundled] : ControllerLibrary::allBundled())
+    {
+        if (only.isNotEmpty() && ! name.containsIgnoreCase (only)) continue;
+        ++controllers;
+        juce::StringArray problems;
+        auto problem = [&problems, &categories] (const juce::String& category, const juce::String& text)
+        {
+            ++categories[category];
+            problems.add (text);
+        };
+
+        AudioEngine eng;
+        eng.prepareForTest (sr, block);
+        for (int d = 0; d < AudioEngine::numDecks; ++d)
+        {
+            auto t = sineTrack (220.0 + 55.0 * d, sr, 60.0, 0.3f);
+            t->setGrid ({ 124.0 + d, 0.0 });
+            eng.deck (d).setTrack (t);
+        }
+        std::vector<float> l (block), r (block);
+        float* outs[2] = { l.data(), r.data() };
+        auto runE = [&] (int n) { for (int i = 0; i < n; ++i) eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs, 2, block, {}); };
+
+        std::array<std::unique_ptr<DeckView>, AudioEngine::numDecks> views;
+        for (int d = 0; d < AudioEngine::numDecks; ++d) views[(size_t) d] = std::make_unique<DeckView> (eng, d);
+        auto view = [&views] (int d) -> DeckView& { return *views[(size_t) juce::jlimit (0, AudioEngine::numDecks - 1, d)]; };
+        Actions::Hooks hooks;
+        hooks.padPress = [&view] (int d, int pad, float v, bool shifted) { view (d).externalPad (pad, v, shifted); };
+        hooks.padPage = [&view] (int d) { view (d).nextPadPage(); };
+        hooks.padLed = [&view] (int d, int pad) { return view (d).padLed (pad); };
+        hooks.padMode = [&view] (int d, int page, const juce::String&) { if (page >= 0) view (d).showPadPage (page); };
+        hooks.isPadPage = [&view] (int d, int page) { return view (d).isPadPage (page); };
+        hooks.padColour = [&view] (int d, int pad) { return view (d).padColour (pad, view (d).padLed (pad)); };
+        Actions actions (eng, std::move (hooks));
+        MidiEngine midi (actions);
+        std::vector<MidiBinding> map;
+        for (auto b : bundled) { b.device = "SIM"; map.push_back (b); }
+        bindingsTotal += (int) map.size();
+        midi.setBindings (map);
+
+        struct Hit { juce::String action; int deck; float value; };
+        std::vector<Hit> hits;
+        midi.onDispatch = [&hits] (const MidiBinding& b, int deck, float v) { hits.push_back ({ b.action, deck, v }); };
+
+        // Lights: last value sent per light, and how many messages went out.
+        auto lightKey = [] (int channel, bool cc, int number) { return juce::String (channel) + (cc ? "c" : "n") + juce::String (number); };
+        std::map<juce::String, int> lit;
+        int lightMessages = 0;
+        midi.onOutput = [&] (const juce::String&, const juce::MidiMessage& m)
+        {
+            const auto* raw = m.getRawData();
+            const int type = raw[0] & 0xF0;
+            if (type != 0x90 && type != 0xB0 && type != 0x80) return;
+            lit[lightKey ((raw[0] & 0x0F) + 1, type == 0xB0, raw[1])] = type == 0x80 ? 0 : raw[2];
+            ++lightMessages;
+        };
+        auto keyOf = [&lightKey] (const MidiBinding& b) { return lightKey (b.lightChannel(), b.lightKind() == MidiBinding::Kind::cc, b.lightNumber()); };
+        auto valueOf = [&] (const MidiBinding& b) { auto it = lit.find (keyOf (b)); return it == lit.end() ? -1 : it->second; };
+
+        const MidiBinding* shiftKey = nullptr;
+        for (auto& b : map) if (b.action == "shift") { shiftKey = &b; break; }
+        auto send = [&midi] (const juce::MidiMessage& m) { midi.inject ("SIM", m); };
+        auto press = [&] (const MidiBinding& b, bool down)
+        {
+            if (b.kind == MidiBinding::Kind::note) send (down ? juce::MidiMessage::noteOn (b.channel, b.number, (juce::uint8) 127) : juce::MidiMessage::noteOff (b.channel, b.number));
+            else send (juce::MidiMessage::controllerEvent (b.channel, b.number, down ? 127 : 0));
+        };
+        auto shift = [&] (bool down) { if (shiftKey != nullptr) press (*shiftKey, down); };
+        auto expectDeckOf = [&actions] (const MidiBinding& b)
+        {
+            const auto* info = actions.find (b.action);
+            return b.action == "vdj" ? juce::jlimit (0, AudioEngine::numDecks - 1, b.deck)
+                 : info != nullptr && info->perDeck ? b.deck : -1;
+        };
+        auto sameMessage = [] (const MidiBinding& a, const MidiBinding& b)
+        {
+            return a.kind == b.kind && a.channel == b.channel && a.number == b.number;
+        };
+        // Moves an absolute control to `v` (0…1) after catching it where OpenMix has it (soft takeover).
+        auto move = [&] (const MidiBinding& b, float v)
+        {
+            if (b.kind == MidiBinding::Kind::pitchWheel) { send (juce::MidiMessage::pitchWheel (b.channel, juce::jlimit (0, 16383, (int) std::round (v * 16383.0f)))); return; }
+            const int v14 = juce::jlimit (0, 16383, (int) std::round (v * 16383.0f));
+            send (juce::MidiMessage::controllerEvent (b.channel, b.number, b.encoding == MidiBinding::Encoding::absolute14 ? v14 >> 7 : juce::jlimit (0, 127, (int) std::round (v * 127.0f))));
+            if (b.encoding == MidiBinding::Encoding::absolute14) send (juce::MidiMessage::controllerEvent (b.channel, b.lsbNumber, v14 & 127));
+        };
+        auto glide = [&] (const MidiBinding& b, float from, float to)
+        {
+            for (int i = 0; i <= 20; ++i) move (b, from + (to - from) * (float) i / 20.0f);
+        };
+
+        // 1 · Every control answers with its function, on its deck and its layer.
+        std::map<juce::String, juce::String> seenMessage;
+        int ok = 0, checked = 0;
+        for (auto& b : map)
+        {
+            if (b.action == "shift" || b.outputOnly) continue;
+            ++checked;
+            const int expectDeck = expectDeckOf (b);
+            const auto key = juce::String ((int) b.kind) + ":" + juce::String (b.channel) + ":" + juce::String (b.number) + (b.shift ? ":S" : "");
+            if (auto it = seenMessage.find (key); it != seenMessage.end() && it->second != b.action)
+                problem ("conflicto", juce::String::fromUTF8 ("conflicto: ") + b.describeControl() + " → " + it->second + " y " + b.action);
+            seenMessage[key] = b.action;
+
+            if (b.shift && shiftKey == nullptr) { problem ("sin SHIFT", b.action + " necesita SHIFT y no hay SHIFT"); continue; }
+            if (b.shift) shift (true);
+            hits.clear();
+            float target = -1.0f;
+            switch (b.encoding)
+            {
+                case MidiBinding::Encoding::button: press (b, true); break;
+                case MidiBinding::Encoding::absolute7:
+                case MidiBinding::Encoding::absolute14:
+                {
+                    const float cur = actions.currentValue (b.action, expectDeck);
+                    if (cur >= 0.0f) move (b, cur);
+                    target = cur >= 0.5f ? 0.2f : 0.8f;
+                    hits.clear();
+                    move (b, target);
+                    break;
+                }
+                case MidiBinding::Encoding::relativeOffset: send (juce::MidiMessage::controllerEvent (b.channel, b.number, 65)); break;
+                case MidiBinding::Encoding::relativeTwos:
+                case MidiBinding::Encoding::relativeSign:   send (juce::MidiMessage::controllerEvent (b.channel, b.number, 1)); break;
+            }
+            bool reached = false;
+            for (auto& h : hits)
+                if (h.action == b.action && h.deck == expectDeck
+                    && (target < 0.0f || std::abs (h.value - (b.invert ? 1.0f - target : target)) < 0.02f))
+                    reached = true;
+            if (reached) ++ok;
+            else problem ("no responde", b.action + " (deck " + juce::String (expectDeck + 1) + ") no responde a " + b.describeControl());
+            if (b.encoding == MidiBinding::Encoding::button) press (b, false);
+            if (b.shift) shift (false);
+        }
+
+        // 2 · SHIFT isolation: a shifted function never fires without SHIFT, and a button with its own
+        // SHIFT function does not also fire its normal one while SHIFT is held.
+        if (shiftKey != nullptr)
+            for (auto& b : map)
+            {
+                if (b.encoding != MidiBinding::Encoding::button || b.action == "shift" || b.outputOnly || ! b.shift) continue;
+                const bool normalTwin = std::any_of (map.begin(), map.end(), [&] (const MidiBinding& o) { return ! o.shift && sameMessage (o, b) && o.action == b.action; });
+                hits.clear();
+                press (b, true); press (b, false);
+                if (! normalTwin && std::any_of (hits.begin(), hits.end(), [&] (const Hit& h) { return h.action == b.action; }))
+                    problem ("SHIFT", "SHIFT: " + b.action + juce::String::fromUTF8 (" se dispara sin SHIFT en ") + b.describeControl());
+                for (auto& o : map)
+                {
+                    if (o.shift || o.outputOnly || ! sameMessage (o, b) || o.action == b.action || o.encoding != MidiBinding::Encoding::button) continue;
+                    hits.clear();
+                    shift (true); press (o, true); press (o, false); shift (false);
+                    if (std::any_of (hits.begin(), hits.end(), [&] (const Hit& h) { return h.action == o.action; }))
+                        problem ("SHIFT", "SHIFT: con SHIFT, " + b.describeControl() + juce::String::fromUTF8 (" también dispara ") + o.action);
+                }
+            }
+
+        // The decks this controller drives.
+        std::set<int> decks;
+        for (auto& b : map)
+            if (! b.outputOnly && expectDeckOf (b) >= 0) decks.insert (expectDeckOf (b));
+        if (decks.size() >= 3) ++fourDeck;
+
+        auto find = [&map] (std::initializer_list<const char*> ids, int d, bool shifted) -> const MidiBinding*
+        {
+            for (auto* id : ids)
+                for (auto& b : map) if (b.action == id && b.deck == d && b.shift == shifted && ! b.outputOnly) return &b;
+            return nullptr;
+        };
+        auto lightFor = [&map] (std::initializer_list<const char*> ids, int d) -> const MidiBinding*
+        {
+            for (auto* id : ids)
+                for (auto& b : map) if (b.action == id && b.deck == d && ! b.shift && b.ledOut) return &b;
+            return nullptr;
+        };
+        for (auto& b : map) if (b.action == "shift") press (b, false);
+        for (int d = 0; d < AudioEngine::numDecks; ++d) { eng.deck (d).setPlaying (false); view (d).showPadPage (0); }
+        runE (2);
+        midi.tick();
+
+        // 3 · The decks really react, and their lights follow.
+        double jogSum = 0.0; int jogCount = 0;
+        int pitchUp = 0, pitchDown = 0;
+        for (int d : decks)
+        {
+            auto& deck = eng.deck (d);
+            const auto tag = " (deck " + juce::String (d + 1) + ")";
+            if (auto* p = find ({ "play_pause", "play" }, d, false))
+            {
+                deck.setPlaying (false); runE (1);
+                press (*p, true); press (*p, false); runE (4);
+                if (! deck.isPlaying()) problem ("decks", "PLAY no arranca" + tag);
+                midi.tick();
+                if (auto* led = lightFor ({ "play_pause", "play" }, d))
+                    if (deck.isPlaying() && valueOf (*led) == led->offValue) problem ("luces", "la luz de PLAY no se prende" + tag);
+                press (*p, true); press (*p, false); runE (2);
+                deck.setPlaying (false); runE (1);
+                midi.tick();
+                // Paused with a track it blinks (as on screen); without a track it must be off.
+                deck.setTrack (nullptr); runE (1);
+                midi.tick();
+                if (auto* led = lightFor ({ "play_pause", "play" }, d))
+                    if (valueOf (*led) != led->offValue) problem ("luces", "la luz de PLAY no se apaga" + tag);
+                auto t = sineTrack (220.0 + 55.0 * d, sr, 60.0, 0.3f);
+                t->setGrid ({ 124.0 + d, 0.0 });
+                deck.setTrack (t); runE (1);
+            }
+
+            // Hot cue 1: set with the pad, light on; deleted from the screen, light off; set again and
+            // deleted with SHIFT (+ pad, or the unit's own SHIFT notes), light off after SHIFT.
+            view (d).showPadPage (0);
+            const auto* pad = find ({ "hot_cue_1", "pad_1" }, d, false);
+            const auto* padLight = lightFor ({ "pad_1", "hot_cue_1" }, d);
+            if (pad != nullptr)
+            {
+                deck.clearHotCue (0);
+                deck.seek (10.0); runE (2);
+                press (*pad, true); press (*pad, false); runE (2);
+                if (deck.getHotCue (0) < 0.0) problem ("decks", "el pad 1 no guarda el hot cue" + tag);
+                midi.tick();
+                if (padLight != nullptr && deck.getHotCue (0) >= 0.0 && valueOf (*padLight) == padLight->offValue)
+                    problem ("luces", "la luz del hot cue no se prende" + tag);
+                deck.clearHotCue (0);
+                midi.tick();
+                if (padLight != nullptr && valueOf (*padLight) != padLight->offValue)
+                    problem ("luces", "la luz del hot cue no se apaga al borrarlo desde la pantalla" + tag);
+
+                // With SHIFT: the unit's own delete message, or SHIFT + the same pad.
+                const MidiBinding* del = find ({ "pad_shift_1", "delete_hot_cue_1" }, d, false);
+                if (del == nullptr) del = find ({ "pad_1", "hot_cue_1", "delete_hot_cue_1", "pad_shift_1" }, d, true);
+                if (del != nullptr && shiftKey != nullptr)
+                {
+                    press (*pad, true); press (*pad, false); runE (2);
+                    midi.tick();
+                    shift (true);
+                    midi.tick();
+                    press (*del, true); press (*del, false); runE (2);
+                    midi.tick();
+                    shift (false);
+                    midi.tick();
+                    if (deck.getHotCue (0) >= 0.0) problem ("decks", "SHIFT + pad 1 no borra el hot cue" + tag);
+                    else if (padLight != nullptr && valueOf (*padLight) != padLight->offValue)
+                        problem ("luces", "la luz del hot cue no se apaga al borrarlo con SHIFT" + tag);
+                    deck.clearHotCue (0);
+                }
+            }
+
+            // Jog: how far 100 steps move a stopped deck (compared across controllers below).
+            if (auto* j = find ({ "jog" }, d, false))
+            {
+                deck.setPlaying (false); deck.seek (20.0); runE (2);
+                const double before = deck.getPosition();
+                for (int i = 0; i < 100; ++i)
+                    send (juce::MidiMessage::controllerEvent (j->channel, j->number,
+                          j->encoding == MidiBinding::Encoding::relativeOffset ? 65
+                        : j->encoding == MidiBinding::Encoding::absolute7 ? (i % 2 ? 66 : 64) : 1));
+                runE (4);
+                const double moved = deck.getPosition() - before;
+                if (std::abs (moved) < 0.001) problem ("decks", "el jog no mueve el deck" + tag);
+                else if (moved < 0.0) problem ("decks", "el jog mueve al revés" + tag);
+                else { jogSum += moved / 100.0; ++jogCount; }
+            }
+
+            // Pitch: the fader end that sends low values (top on most units) is −, the other +.
+            if (auto* p = find ({ "pitch" }, d, false))
+                if (p->encoding == MidiBinding::Encoding::absolute7 || p->encoding == MidiBinding::Encoding::absolute14)
+                {
+                    const float cur = actions.currentValue ("pitch", d);
+                    glide (*p, cur >= 0.0f ? cur : 0.5f, 0.05f);
+                    const double low = deck.getTempoRatio();
+                    glide (*p, 0.05f, 0.95f);
+                    const double high = deck.getTempoRatio();
+                    if (std::abs (high - low) < 1e-4) problem ("decks", "el pitch no cambia el tempo" + tag);
+                    else (low < high ? pitchUp : pitchDown)++;
+                    glide (*p, 0.95f, 0.5f);
+                }
+
+            if (auto* v = find ({ "volume" }, d, false))
+            {
+                const float cur = actions.currentValue ("volume", d);
+                glide (*v, cur >= 0.0f ? cur : 0.5f, 0.1f);
+                const float a = eng.channel (d).fader.load();
+                glide (*v, 0.1f, 0.9f);
+                if (std::abs (eng.channel (d).fader.load() - a) < 0.3f) problem ("decks", "el fader de volumen no mueve el canal" + tag);
+            }
+        }
+
+        // 4 · No flicker: with nothing changing, a second frame sends no light (meters and blinking excluded).
+        for (int d = 0; d < AudioEngine::numDecks; ++d) eng.deck (d).setPlaying (false);
+        runE (2);
+        midi.tick();
+        std::set<juce::String> moving;
+        for (auto& b : map)
+            if (b.ledOut && (Actions::isMeter (b.action) || (b.action != "vdj" && actions.ledLevel (b.action, juce::jmax (0, b.deck)) == Actions::Led::blink)
+                             || b.action == "vdj"))
+                moving.insert (keyOf (b));
+        auto before = lit;
+        lightMessages = 0;
+        midi.tick();
+        int flicker = 0;
+        for (auto& [k, v] : lit)
+            if (! moving.contains (k) && (! before.contains (k) || before[k] != v)) ++flicker;
+        if (flicker > 0) problem ("luces", juce::String (flicker) + juce::String::fromUTF8 (" luces cambian sin que cambie nada (parpadeo)"));
+
+        // 5 · Closing OpenMix switches every light off.
+        midi.allLightsOff();
+        std::map<juce::String, int> offOf;
+        for (auto& b : map) if (b.ledOut) offOf.emplace (keyOf (b), b.offValue);
+        int stillOn = 0;
+        for (auto& [k, v] : lit)
+            if (auto it = offOf.find (k); it != offOf.end() && v != it->second) ++stillOn;
+        if (stillOn > 0) problem ("luces", juce::String (stillOn) + juce::String::fromUTF8 (" luces quedan prendidas al cerrar"));
+
+        measures.push_back ({ name, jogCount > 0 ? jogSum / jogCount : 0.0, pitchUp > 0 ? 1 : pitchDown > 0 ? -1 : 0 });
+
+        const bool allGood = problems.isEmpty();
+        if (allGood) ++clean;
+        print ((allGood ? "  OK    " : "  FALLA ") + name + "  ·  " + juce::String (ok) + "/" + juce::String (checked)
+               + juce::String::fromUTF8 (" controles · decks ") + juce::String ((int) decks.size()));
+        for (int i = 0; i < juce::jmin (problems.size(), 15); ++i)
+            print ("          - " + problems[i]);
+        if (problems.size() > 15) print (juce::String::fromUTF8 ("          … y ") + juce::String (problems.size() - 15) + juce::String::fromUTF8 (" más"));
+    }
+
+    // Jog: one turn of a real platter moves about 1,8 s (33⅓ rpm). Steps per turn differ, so the
+    // distance per step is only compared: far from the others means a mapping to check by hand.
+    std::vector<double> jogs;
+    for (auto& m : measures) if (m.jog > 0.0) jogs.push_back (m.jog);
+    std::sort (jogs.begin(), jogs.end());
+    if (! jogs.empty())
+    {
+        const double median = jogs[jogs.size() / 2];
+        print (juce::String::fromUTF8 ("\nJog: mediana ") + juce::String (median * 1000.0, 2) + juce::String::fromUTF8 (" ms por paso. Muy lejos de la mediana (revisar a mano):"));
+        for (auto& m : measures)
+            if (m.jog > 0.0 && (m.jog > median * 4.0 || m.jog < median / 4.0))
+                print ("  " + m.name + ": " + juce::String (m.jog * 1000.0, 2) + " ms por paso");
+    }
+    int up = 0, down = 0;
+    for (auto& m : measures) (m.pitchSign > 0 ? up : m.pitchSign < 0 ? down : up) += m.pitchSign != 0 ? 1 : 0;
+    print (juce::String::fromUTF8 ("\nPitch: ") + juce::String (up) + juce::String::fromUTF8 (" con valores bajos = − (lo habitual: arriba −), ") + juce::String (down) + " al revés:");
+    for (auto& m : measures) if (m.pitchSign < 0) print ("  " + m.name);
+
+    print ("\nProblemas por tipo:");
+    for (auto& [c, n] : categories) print ("  " + c + ": " + juce::String (n));
+    print ("\n" + juce::String (clean) + " de " + juce::String (controllers) + juce::String::fromUTF8 (" controladores sin fallas · ")
+           + juce::String (bindingsTotal) + " asignaciones · " + juce::String (fourDeck) + " de 4 decks");
     scratch.deleteRecursively();
     Library::setDataFolderOverride (previousData);
     return clean == controllers && controllers > 0 ? 0 : 1;

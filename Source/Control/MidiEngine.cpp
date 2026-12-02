@@ -630,7 +630,16 @@ void MidiEngine::tick()
             refreshDevices();
     }
 
-    if (resendLights.exchange (false))
+    // Lights are never trusted to stay as sent: some units (MCX8000) ignore or repaint their pad
+    // lights around SHIFT, so a light switched off meanwhile (a deleted hot cue) could stay on.
+    // Everything goes out again when SHIFT changes, twice more shortly after, and every 2 s.
+    bool resend = resendLights.exchange (false);
+    if (resend)
+        resendAt = { now + 150, now + 500 };
+    for (auto& t : resendAt)
+        if (t != 0 && (juce::int32) (now - t) >= 0) { t = 0; resend = true; }
+    if (now - lastFullResend >= 2000) { lastFullResend = now; resend = true; }
+    if (resend)
         for (auto& [key, light] : ledSent) light.value = -1;     // unknown: everything goes out again
 
     // One value per light. A binding on the active layer wins, with the normal layer as fallback.

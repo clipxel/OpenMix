@@ -158,6 +158,8 @@ private:
     struct Light { juce::String device; int channel; MidiBinding::Kind kind; int number; int value; int off; int priority = 0; };
     std::map<juce::String, Light> ledSent;                 // device|ch|kind|num → last value sent
     std::atomic<bool> resendLights { false };              // SHIFT changed: send every light again
+    std::array<juce::uint32, 2> resendAt {};               // …and again a little later (the unit may repaint its own)
+    juce::uint32 lastFullResend = 0;                       // every light goes out again now and then
 
     std::function<void (const juce::String&, const juce::MidiMessage&)> capture;
     struct Learn
