@@ -38,7 +38,8 @@ target_include_directories(OpenMix PRIVATE Source)
 target_include_directories(OpenMix SYSTEM PRIVATE
     external/signalsmith-stretch
     external/signalsmith-linear/include
-    external/onnxruntime/include)
+    external/onnxruntime/include
+    external/ffmpeg/include)
 
 target_compile_definitions(OpenMix PRIVATE
     JUCE_WEB_BROWSER=0
@@ -81,6 +82,28 @@ if(OPENMIX_ONNXRUNTIME_LIB)
         add_custom_command(TARGET OpenMix POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENMIX_ONNXRUNTIME_LIB}" "$<TARGET_FILE_DIR:OpenMix>/${ORT_NAME}")
     endif()
+endif()
+
+# Every other audio format: FFmpeg's libraries (LGPL, decoders only, built by scripts/build-ffmpeg.sh) are
+# loaded at run time, never linked. Pass the folder holding them with -DOPENMIX_FFMPEG_LIB_DIR=<lib folder>
+# and they are copied next to the app; without them those formats are simply unavailable.
+set(OPENMIX_FFMPEG_LIB_DIR "" CACHE PATH "Folder with the FFmpeg shared libraries to bundle")
+if(OPENMIX_FFMPEG_LIB_DIR)
+    if(APPLE)
+        set(FF_FILES libavutil.60.dylib libswresample.6.dylib libavcodec.62.dylib libavformat.62.dylib)
+        set(FF_DEST "$<TARGET_BUNDLE_CONTENT_DIR:OpenMix>/Frameworks")
+    elseif(WIN32)
+        set(FF_FILES avutil-60.dll swresample-6.dll avcodec-62.dll avformat-62.dll)
+        set(FF_DEST "$<TARGET_FILE_DIR:OpenMix>")
+    else()
+        set(FF_FILES libavutil.so.60 libswresample.so.6 libavcodec.so.62 libavformat.so.62)
+        set(FF_DEST "$<TARGET_FILE_DIR:OpenMix>")
+    endif()
+    foreach(F ${FF_FILES})
+        add_custom_command(TARGET OpenMix POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${FF_DEST}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENMIX_FFMPEG_LIB_DIR}/${F}" "${FF_DEST}/${F}")
+    endforeach()
 endif()
 
 if(APPLE)

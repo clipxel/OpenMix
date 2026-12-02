@@ -24,7 +24,7 @@ namespace
     {
     public:
         MemoryReader (std::vector<float> data, int channels, double rate)
-            : juce::AudioFormatReader (nullptr, "Media Foundation"), pcm (std::move (data))
+            : juce::AudioFormatReader (nullptr, "Decoded audio"), pcm (std::move (data))
         {
             numChannels = (unsigned int) channels;
             sampleRate = rate;

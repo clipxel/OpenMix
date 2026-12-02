@@ -1,4 +1,5 @@
 #include "Library.h"
+#include "../Engine/FfmpegDecoder.h"
 #include "../Engine/AudioEngine.h"
 #include "../Engine/TrackAnalysis.h"
 
@@ -18,6 +19,8 @@ static const juce::StringArray& audioExtensions()
         for (int i = 0; i < fm.getNumKnownFormats(); ++i)
             for (auto x : fm.getKnownFormat (i)->getFileExtensions())
                 e.addIfNotAlreadyThere (x.trimCharactersAtStart (".").toLowerCase());
+        if (FfmpegDecoder::available())                       // the formats only FFmpeg reads
+            for (auto& x : FfmpegDecoder::extensions()) e.addIfNotAlreadyThere (x);
         e.removeEmptyStrings();
         return e;
     }();

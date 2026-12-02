@@ -302,6 +302,9 @@ void Updater::installAndRelaunch()
         "[ -f " + staged.getChildFile ("libonnxruntime.so").getFullPathName().quoted() + " ] && cp "
             + staged.getChildFile ("libonnxruntime.so").getFullPathName().quoted() + " "
             + exe.getParentDirectory().getChildFile ("libonnxruntime.so").getFullPathName().quoted() + "\n"
+        // FFmpeg's libraries (2.7.4+): every other audio format.
+        "for f in " + staged.getFullPathName().quoted() + "/libav*.so.* " + staged.getFullPathName().quoted() + "/libswresample.so.*; do "
+        "[ -f \"$f\" ] && cp \"$f\" " + exe.getParentDirectory().getFullPathName().quoted() + "/; done\n"
         "nohup " + exe.getFullPathName().quoted() + " >/dev/null 2>&1 &\n", false, false, "\n");
     juce::ChildProcess launcher;
     launcher.start (juce::StringArray { "/bin/sh", "-c", "nohup /bin/sh " + script.getFullPathName().quoted() + " >/dev/null 2>&1 &" });

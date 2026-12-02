@@ -16,6 +16,8 @@ struct FileTags
 namespace Metadata
 {
     FileTags read (const juce::File&);
+    /** What the OS / built-in readers left empty (WMA, Opus, APE, WavPack, DSD…), from FFmpeg. */
+    void fillFromFfmpeg (const juce::File&, FileTags&);
 }
 
 } // namespace om

@@ -164,6 +164,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## FFmpeg (formatos de audio)
+
+OpenMix incluye las bibliotecas libavformat, libavcodec, libavutil y libswresample de FFmpeg 8.1.4
+(https://ffmpeg.org), bajo la GNU Lesser General Public License, versión 2.1 o posterior (texto completo en
+`external/ffmpeg/COPYING.LGPLv2.1`). Se cargan como bibliotecas compartidas separadas, que se pueden
+reemplazar por otra compilación compatible. Se compilan sin componentes GPL ni no libres, solo con
+decodificadores, a partir del código fuente oficial `https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz`
+(SHA-256 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac), con las opciones de
+`scripts/build-ffmpeg.sh`. FFmpeg es una marca de Fabrice Bellard, creador del proyecto FFmpeg.
+
 ## Modelos de separación (se bajan al usarlos por primera vez)
 
 - **Rápido:** Spleeter 4 stems, de Deezer (Hennequin, Khlif, Voituret y Moussallam, JOSS 5(50):2154, 2020). Pesos con licencia MIT. Conversión a ONNX de Best-Practice/spleeter-4stems-onnx, licencia Apache-2.0, derivada de la reimplementación de sherpa-onnx (Apache-2.0).

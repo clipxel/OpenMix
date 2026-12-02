@@ -17,7 +17,7 @@ static juce::String fromNS (id value)
     return {};
 }
 
-FileTags read (const juce::File& file)
+static FileTags readCoreAudio (const juce::File& file)
 {
     FileTags tags;
 
@@ -56,6 +56,13 @@ FileTags read (const juce::File& file)
         AudioFileClose (audioFile);
     }
 
+    return tags;
+}
+
+FileTags read (const juce::File& file)
+{
+    auto tags = readCoreAudio (file);
+    fillFromFfmpeg (file, tags);
     return tags;
 }
 

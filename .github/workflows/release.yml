@@ -7,7 +7,7 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: ["Source/**", "CMakeLists.txt", "Resources/**", ".github/workflows/release.yml"]
+    paths: ["Source/**", "CMakeLists.txt", "Resources/**", "scripts/build-ffmpeg.sh", "installer/**", ".github/workflows/release.yml"]
   workflow_dispatch:
     inputs:
       tag:
@@ -69,6 +69,66 @@ jobs:
           echo "ORT_LIB=$(pwd)/ort/$(basename "$F")" >> "$GITHUB_ENV"
           [ "$RUNNER_OS" = "Windows" ] && echo "ORT_LIB=$(pwd -W)/ort/$(basename "$F")" >> "$GITHUB_ENV" || true
 
+      - name: MSYS2 para compilar FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: make diffutils mingw-w64-x86_64-gcc
+
+      - name: FFmpeg en caché
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-out
+          key: ffmpeg-8.1.4-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh', '.github/workflows/release.yml') }}
+
+      - name: Fuente de FFmpeg 8.1.4 (LGPL, verificada por SHA-256)
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          curl -sL -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+          echo "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac  ffmpeg.tar.xz" | sha256sum -c -
+          tar xf ffmpeg.tar.xz
+
+      - name: Compilar FFmpeg (macOS universal)
+        if: runner.os == 'macOS' && steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          cp -R ffmpeg-8.1.4 ff-arm64 && cp -R ffmpeg-8.1.4 ff-x86
+          sh scripts/build-ffmpeg.sh "$PWD/ff-arm64" "$PWD/ffi-arm64" --install-name-dir='@loader_path' \
+             --arch=arm64 --cc="clang -arch arm64" --extra-ldflags="-arch arm64 -mmacosx-version-min=12.0" --extra-cflags="-mmacosx-version-min=12.0" > ff-arm64.log 2>&1 || { tail -40 ff-arm64.log; exit 1; }
+          sh scripts/build-ffmpeg.sh "$PWD/ff-x86" "$PWD/ffi-x86" --install-name-dir='@loader_path' \
+             --enable-cross-compile --target-os=darwin --arch=x86_64 --cc="clang -arch x86_64" --disable-x86asm \
+             --extra-ldflags="-arch x86_64 -mmacosx-version-min=12.0" --extra-cflags="-mmacosx-version-min=12.0" > ff-x86.log 2>&1 || { tail -40 ff-x86.log; exit 1; }
+          mkdir -p ffmpeg-out
+          for f in libavutil.60.dylib libswresample.6.dylib libavcodec.62.dylib libavformat.62.dylib; do
+            lipo -create "ffi-arm64/lib/$f" "ffi-x86/lib/$f" -output "ffmpeg-out/$f"
+          done
+          lipo -archs ffmpeg-out/libavformat.62.dylib
+
+      - name: Compilar FFmpeg (Linux)
+        if: runner.os == 'Linux' && steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-x86asm > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
+          mkdir -p ffmpeg-out
+          for f in libavutil.so.60 libswresample.so.6 libavcodec.so.62 libavformat.so.62; do cp -L "ffi/lib/$f" ffmpeg-out/; done
+
+      - name: Compilar FFmpeg (Windows)
+        if: runner.os == 'Windows' && steps.ffcache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-x86asm --extra-ldflags=-static-libgcc > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
+          mkdir -p ffmpeg-out
+          for f in avutil-60.dll swresample-6.dll avcodec-62.dll avformat-62.dll; do cp "ffi/bin/$f" ffmpeg-out/; done
+          # Solo DLLs del sistema: nada de MinGW que falte en otra PC.
+          objdump -p ffmpeg-out/*.dll | grep "DLL Name" | sort -u
+
+      - name: FFmpeg listo
+        run: |
+          ls -la ffmpeg-out
+          echo "FF_DIR=$(pwd)/ffmpeg-out" >> "$GITHUB_ENV"
+          [ "$RUNNER_OS" = "Windows" ] && echo "FF_DIR=$(pwd -W)/ffmpeg-out" >> "$GITHUB_ENV" || true
+
       - name: Versión
         run: echo "VERSION=$(sed -n 's/^project(OpenMix VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
 
@@ -85,7 +145,7 @@ jobs:
           OPENMIX_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENMIX_GOOGLE_CLIENT_SECRET }}
         if: runner.os == 'Windows'
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOPENMIX_ASIO_SDK="$(pwd -W)/external/ASIOSDK" -DOPENMIX_ONNXRUNTIME_LIB="$ORT_LIB"
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOPENMIX_ASIO_SDK="$(pwd -W)/external/ASIOSDK" -DOPENMIX_ONNXRUNTIME_LIB="$ORT_LIB" -DOPENMIX_FFMPEG_LIB_DIR="$FF_DIR"
           cmake --build build --config Release --parallel
           echo "EXE=build/OpenMix_artefacts/Release/OpenMix.exe" >> "$GITHUB_ENV"
 
@@ -96,7 +156,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then brew list ninja >/dev/null 2>&1 || brew install ninja; fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENMIX_ONNXRUNTIME_LIB="$ORT_LIB"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENMIX_ONNXRUNTIME_LIB="$ORT_LIB" -DOPENMIX_FFMPEG_LIB_DIR="$FF_DIR"
           cmake --build build --parallel
           if [ "$RUNNER_OS" = "macOS" ]; then
             echo "EXE=build/OpenMix_artefacts/Release/OpenMix.app/Contents/MacOS/OpenMix" >> "$GITHUB_ENV"
@@ -132,6 +192,7 @@ jobs:
           mkdir -p dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
           lipo -archs "$APP/Contents/MacOS/OpenMix"                      # arm64 x86_64
           test -f "$APP/Contents/Frameworks/libonnxruntime.dylib"        # stems
+          lipo -archs "$APP/Contents/Frameworks/libavformat.62.dylib"     # FFmpeg: arm64 x86_64
           # hdiutil a veces falla con "Resource busy" en los runners: reintentar.
           for i in 1 2 3 4 5; do
             hdiutil create -volname "OpenMix $VERSION" -srcfolder dmg -ov -format UDZO "OpenMix-$VERSION-macOS-universal.dmg" && break
@@ -146,6 +207,7 @@ jobs:
           mkdir OpenMix
           cp "$EXE" OpenMix/
           cp ort/onnxruntime.dll OpenMix/
+          cp ffmpeg-out/*.dll OpenMix/
           cp LICENSE OpenMix/LICENSE.txt
           cp THIRD_PARTY_NOTICES.md OpenMix/
           # Instalador (Inno Setup): menú Inicio, acceso directo opcional y desinstalador.
@@ -164,6 +226,7 @@ jobs:
           mkdir -p OpenMix
           cp "$EXE" OpenMix/openmix
           cp ort/libonnxruntime.so OpenMix/
+          cp ffmpeg-out/*.so.* OpenMix/
           cp Resources/AppIcon.png OpenMix/openmix.png
           cp LICENSE THIRD_PARTY_NOTICES.md OpenMix/
           cat > OpenMix/openmix.desktop <<EOF
@@ -183,6 +246,7 @@ jobs:
           mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/openmix
           install -m 755 openmix ~/.local/bin/openmix
           install -m 644 libonnxruntime.so ~/.local/share/openmix/libonnxruntime.so
+          for f in libav*.so.* libswresample.so.*; do install -m 644 "$f" ~/.local/share/openmix/"$f"; done
           install -m 644 openmix.png ~/.local/share/openmix/openmix.png
           sed -e "s|^Exec=.*|Exec=$HOME/.local/bin/openmix|" -e "s|^Icon=.*|Icon=$HOME/.local/share/openmix/openmix.png|" \
               openmix.desktop > ~/.local/share/applications/openmix.desktop
@@ -190,6 +254,7 @@ jobs:
           EOF
           chmod +x OpenMix/openmix OpenMix/instalar.sh
           test -f OpenMix/libonnxruntime.so
+          test -f OpenMix/libavformat.so.62
           tar -czf "OpenMix-$VERSION-Linux-x86_64.tar.gz" OpenMix
           echo "ASSET=OpenMix-$VERSION-Linux-x86_64.tar.gz" >> "$GITHUB_ENV"
 

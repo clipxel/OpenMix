@@ -1,5 +1,6 @@
 #include "AudioEngine.h"
 #include "WindowsDecoder.h"
+#include "FfmpegDecoder.h"
 #include "../Common/Strings.h"
 #include "../Library/Volumes.h"
 #include "../Library/Library.h"
@@ -211,19 +212,27 @@ void AudioEngine::logUnreadable (const juce::File& file, const juce::String& kin
 
 std::unique_ptr<juce::AudioFormatReader> AudioEngine::openAudio (juce::AudioFormatManager& fm, const juce::File& file)
 {
-    if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (file) })
+    auto usable = [] (const std::unique_ptr<juce::AudioFormatReader>& r) { return r != nullptr && r->lengthInSamples > 0 && r->sampleRate > 0; };
+    if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (file) }; usable (r))
         return r;
-    // The extension lies (or is missing): let every decoder look at the content.
-    for (int i = 0; i < fm.getNumKnownFormats(); ++i)
-        if (auto in = file.createInputStream())
-            if (auto* r = fm.getKnownFormat (i)->createReaderFor (in.release(), true))
-            {
-                if (r->lengthInSamples > 0 && r->sampleRate > 0) return std::unique_ptr<juce::AudioFormatReader> (r);
-                delete r;
-            }
     // Windows: M4A / AAC / ALAC and anything else the system itself plays.
-    if (auto r = WindowsDecoder::open (file))
-        if (r->lengthInSamples > 0 && r->sampleRate > 0) return r;
+    if (auto r = WindowsDecoder::open (file); usable (r))
+        return r;
+    // Every other format (WMA, Opus, APE, WavPack, DSD, Musepack, AC3, the sound of video files…),
+    // recognised by its content, so a wrong extension does not matter either.
+    if (auto r = FfmpegDecoder::open (file); usable (r))
+        return r;
+    // The extension lies (or is missing): let the built-in decoders look at the content. The MP3
+    // decoder accepts almost any data as frames, so only a file that looks like MP3 goes to it.
+    const bool looksMp3 = describeAudioContent (file) == "es MP3";
+    for (int i = 0; i < fm.getNumKnownFormats(); ++i)
+    {
+        auto* format = fm.getKnownFormat (i);
+        if (format->getFormatName().containsIgnoreCase ("MP3") && ! looksMp3) continue;
+        if (auto in = file.createInputStream())
+            if (std::unique_ptr<juce::AudioFormatReader> r { format->createReaderFor (in.release(), true) }; usable (r))
+                return r;
+    }
     return nullptr;
 }
 

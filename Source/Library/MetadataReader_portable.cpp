@@ -147,6 +147,7 @@ FileTags read (const juce::File& file)
         if (tags.key.isEmpty())     tags.key     = meta ({ "INITIALKEY", "KEY" });
         if (tags.bpm <= 0.0)        tags.bpm     = meta ({ "BPM", "TBPM" }).getDoubleValue();
     }
+    fillFromFfmpeg (file, tags);
     return tags;
 }
 

@@ -1,6 +1,7 @@
 #include "SelfTest.h"
 #include "../Engine/AudioEngine.h"
 #include "../Engine/WindowsDecoder.h"
+#include "../Engine/FfmpegDecoder.h"
 #include "../Control/Actions.h"
 #include "../Control/MidiEngine.h"
 #include "../Control/ControllerLibrary.h"
@@ -2267,6 +2268,47 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             ok = ok && mem != nullptr && mem->lengthInSamples == 3 && std::abs (mb.getSample (0, 2) - 0.3f) < 1e-6f
                  && std::abs (mb.getSample (1, 1) + 0.2f) < 1e-6f && mb.getSample (0, 3) == 0.0f;
             rep.check (ok, "Formatos: M4A con AAC y con ALAC se abren (en Windows con los decodificadores del sistema)"_u, detail);
+        }
+
+        // Every other format through FFmpeg (shipped with OpenMix on every system): each one opens and
+        // sounds right — 440 Hz on the left, 660 Hz on the right, not noise from a wrong decoder.
+        {
+            const auto data = juce::File (__FILE__).getSiblingFile ("data");
+            juce::String detail;
+            bool ok = FfmpegDecoder::available();
+            if (! ok) detail = "FFmpeg no está junto al programa";
+            for (auto* ext : { "wma", "opus", "wv", "tta", "ac3", "mka", "webm", "mp2", "ogg" })
+            {
+                if (! FfmpegDecoder::available()) break;
+                juce::AudioFormatManager fm;
+                AudioEngine::registerFormats (fm);
+                const auto file = data.getChildFile (juce::String ("tone.") + ext);
+                const auto r = AudioEngine::openAudio (fm, file);
+                double seconds = 0.0, hzL = 0.0, hzR = 0.0;
+                if (r != nullptr && r->sampleRate > 0)
+                {
+                    seconds = (double) r->lengthInSamples / r->sampleRate;
+                    juce::AudioBuffer<float> b (2, (int) r->lengthInSamples);
+                    r->read (&b, 0, b.getNumSamples(), 0, true, true);
+                    auto hz = [&] (int ch)
+                    {
+                        const int from = (int) (0.5 * r->sampleRate), to = (int) (1.5 * r->sampleRate);
+                        int crossings = 0;
+                        for (int i = from + 1; i < juce::jmin (to, b.getNumSamples()); ++i)
+                            if ((b.getSample (ch, i - 1) < 0.0f) != (b.getSample (ch, i) < 0.0f)) ++crossings;
+                        return crossings / 2.0;
+                    };
+                    hzL = hz (0); hzR = hz (1);
+                }
+                const bool good = Library::isAudioFile (file) && r != nullptr && std::abs (seconds - 2.0) < 0.15
+                                  && std::abs (hzL - 440.0) < 12.0 && std::abs (hzR - 660.0) < 12.0;
+                ok = ok && good;
+                if (! good) detail << ext << ": " << juce::String (seconds, 2) << " s, " << juce::String (hzL, 0) << "/" << juce::String (hzR, 0) << " Hz  ";
+            }
+            FfmpegDecoder::Tags tags;
+            const bool tagged = FfmpegDecoder::readTags (data.getChildFile ("tone.wma"), tags) && tags.title == "Tono WMA" && tags.artist == "OpenMix";
+            if (FfmpegDecoder::available() && ! tagged) detail << "etiquetas WMA: «" << tags.title << "» «" << tags.artist << "»";
+            rep.check (ok && tagged, "Formatos con FFmpeg: WMA, Opus, WavPack, TTA, AC3, MKA, WebM, MP2 y Ogg suenan bien, con sus etiquetas"_u, detail);
         }
 
         // Stems: the separation arithmetic with stand-in networks (no model needed).

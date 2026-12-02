@@ -156,7 +156,7 @@ public:
             {
                 const auto f = e.getFile();
                 const auto ext = f.getFileExtension().toLowerCase();
-                if (f.getFileName().startsWithChar ('.') || ! juce::StringArray { ".mp3", ".wav", ".aif", ".aiff", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wma", ".alac", ".caf", ".aifc", ".m4v", ".webm", ".oga" }.contains (ext))
+                if (f.getFileName().startsWithChar ('.') || ! om::Library::isAudioFile (f))
                     continue;
                 std::unique_ptr<juce::AudioFormatReader> rd (om::AudioEngine::openAudio (fm, f));
                 const bool ok = rd != nullptr && rd->lengthInSamples > 0;
