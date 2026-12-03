@@ -2,6 +2,12 @@
   "_comment": "Noticias de la portada, de la más nueva a la más vieja. tag: Próximamente, Novedad, Versión… link es opcional.",
   "news": [
     {
+      "date": "2026-12-03",
+      "tag": "Versión",
+      "title": "OpenMix 2.8: video, pantalla a tu medida y un sonido más limpio",
+      "text": "OpenMix ahora mezcla video: cada jog muestra el video de su deck, el mixer muestra la salida y el crossfader mueve el sonido, la imagen o los dos juntos. La salida va a pantalla completa en otro monitor, con transiciones y pads de clips para videos, GIF e imágenes. Con el modo editor podés acomodar los paneles como en Premiere u OBS, mover cada control y guardar tus disposiciones, y todo se reacomoda al achicarlo o agrandarlo. El sonido es más limpio: el auto-gain lleva los temas a −9 LUFS como rekordbox sin empujarlos al limitador, y con dos temas a fondo el master ya no se aplasta. La 2.8.1 trae todo esto también a Windows."
+    },
+    {
       "date": "2026-12-02",
       "tag": "Versión",
       "title": "OpenMix 2.7.4: todos los formatos y arrastrar canciones",
