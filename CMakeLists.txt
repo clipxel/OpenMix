@@ -121,6 +121,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 if(MSVC)
     target_compile_options(OpenMix PRIVATE /utf-8 /bigobj)
+    # Windows gives the main thread 1 MB of stack (macOS and Linux, 8 MB): the self-test and
+    # deep analysis ran out of it. 16 MB, like the other systems with room to spare.
+    target_link_options(OpenMix PRIVATE /STACK:16777216)
 endif()
 
 # Windows: low-latency vendor drivers. The SDK is not in the repository: pass its folder
