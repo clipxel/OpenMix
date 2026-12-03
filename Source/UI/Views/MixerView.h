@@ -103,7 +103,8 @@ private:
     XPad xpad { engine };
     Button fxOn { "ON/OFF" };
     int lastFxType = -1;
-    bool showBeatFx = true;
+    bool showBeatFx = true, wantBeatFx = true;
+    void applyBeatFxVisibility (bool);
 
     juce::Rectangle<int> masterArea, clipLabelArea, phonesArea, colorArea, fxArea, fxDisplay, logoArea;
     bool masterClipShown = false;

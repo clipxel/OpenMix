@@ -7,6 +7,7 @@
 #include "Control/MappingImport.h"
 #include "Common/Updater.h"
 #include <iostream>
+#include <exception>
 #if JUCE_MAC
  #include <IOKit/pwr_mgt/IOPMLib.h>
 #elif JUCE_WINDOWS
@@ -17,6 +18,24 @@
   #define WIN32_LEAN_AND_MEAN
  #endif
  #include <windows.h>
+#endif
+
+#if JUCE_WINDOWS
+/** Command-line diagnostics on Windows: a crash prints what failed and where (module + offset),
+    so a CI log says more than an exit code. */
+static LONG WINAPI reportCrash (EXCEPTION_POINTERS* e)
+{
+    char module[MAX_PATH] = "?";
+    HMODULE h = nullptr;
+    const auto addr = e->ExceptionRecord->ExceptionAddress;
+    if (GetModuleHandleExA (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) addr, &h))
+        GetModuleFileNameA (h, module, MAX_PATH);
+    std::cout << std::endl << "CRASH: excepcion 0x" << std::hex << e->ExceptionRecord->ExceptionCode
+              << " en " << module << " +0x" << ((const char*) addr - (const char*) h) << std::dec
+              << " (hilo " << GetCurrentThreadId() << ")" << std::endl;
+    std::cout.flush();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 #endif
 
 /** Keeps the screen on (no dimming, no sleep, no screensaver) for as long as OpenMix is open, even
@@ -378,6 +397,10 @@ public:
 
         if (commandLine.contains ("--selftest"))
         {
+           #if JUCE_WINDOWS
+            SetUnhandledExceptionFilter (reportCrash);
+            std::set_terminate ([] { std::cout << std::endl << "CRASH: std::terminate" << std::endl; std::abort(); });
+           #endif
             auto args = juce::StringArray::fromTokens (commandLine, true);
             auto arg = [&args] (const juce::String& key) { auto i = args.indexOf (key); return i >= 0 ? args[i + 1].unquoted() : juce::String(); };
             if (auto data = arg ("--data"); data.isNotEmpty())
@@ -531,7 +554,7 @@ private:
         }
         snapshotComponent->prepareSnapshot (juce::File (arg ("--load-a")), juce::File (arg ("--load-b")),
                                             [this, out, w, h, automixShot = args.contains ("--automix"), gridShot = args.contains ("--grid-editor"), feedbackShot = args.contains ("--feedback"),
-                                             videoShot, trig = arg ("--trigger")]
+                                             videoShot, trig = arg ("--trigger"), sweep = arg ("--panel-sweep")]
         {
             if (videoShot)
             {
@@ -548,6 +571,13 @@ private:
                     snapshotHost = nullptr;
                     quit();
                 });
+                return;
+            }
+            if (sweep.isNotEmpty())
+            {
+                snapshotHost->main().panelSweepForSnapshot (juce::File (sweep));
+                snapshotHost = nullptr;
+                quit();
                 return;
             }
             if (feedbackShot)

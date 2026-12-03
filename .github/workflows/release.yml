@@ -6,7 +6,7 @@ name: Compilar versiones
 on:
   push:
     tags: ["v*"]
-    branches: [main]
+    branches: [main, "ci/**"]
     paths: ["Source/**", "CMakeLists.txt", "Resources/**", "scripts/build-ffmpeg.sh", "installer/**", ".github/workflows/release.yml"]
   workflow_dispatch:
     inputs:

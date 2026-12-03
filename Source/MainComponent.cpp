@@ -1760,7 +1760,7 @@ om::DockLayout::Host MainComponent::dockHost()
             case om::PanelId::deckLeft:
             case om::PanelId::deckRight: return { 300, view == ViewLayout::traktor ? 330 : 400 };   // room for the platter
             case om::PanelId::mixer:     return { (clubEffects ? 330 : 260) + videoW, 330 };
-            case om::PanelId::deckFx:    return { 300, compact ? 56 : 60 };
+            case om::PanelId::deckFx:    return { 560, compact ? 56 : 60 };       // one effect per deck still readable
             case om::PanelId::library:   return { 320, compact ? 110 : 140 };
             case om::PanelId::automix:   return { 260, 110 };
             case om::PanelId::count:     break;
@@ -1890,16 +1890,118 @@ void MainComponent::resized()
     if (settingsPanel.isVisible()) settingsPanel.toFront (false);
     if (feedback != nullptr) feedback->toFront (false);
 
-    // Jogs only when the deck can host one without crushing pads and info.
     for (auto* d : { &deckA, &deckB, &deckC, &deckD })
+        configureDeck (*d);
+}
+
+void MainComponent::configureDeck (om::DeckView& d)
+{
+    // Jogs only when the deck can host one without crushing pads and info.
+    const auto view = current.layout;
+    const int w = d.getWidth(), h = d.getHeight();
+    const bool wantsJog = (view == ViewLayout::openMix && w >= (showVideo ? 340 : 360) && h >= (w < 440 ? 460 : 355))
+                       || (view == ViewLayout::serato && w >= (showVideo ? 340 : 440))
+                       || ((view == ViewLayout::virtualDj || view == ViewLayout::rekordbox) && w >= 370);
+    d.setDense (h < 360);
+    d.setViewLayout (view, view == ViewLayout::traktor && showWaveforms);
+    d.setShowJog (wantsJog && h >= 355);
+}
+
+void MainComponent::panelSweepForSnapshot (const juce::File& dir)
+{
+    // Every panel at many sizes, from its minimum to very large, one contact sheet per panel and view.
+    dir.createDirectory();
+    using Sizes = std::vector<juce::Point<int>>;
+    auto sheet = [&] (const juce::String& name, juce::Component& c, const Sizes& sizes, std::function<void()> after)
     {
-        const int w = d->getWidth(), h = d->getHeight();
-        const bool wantsJog = ((view == ViewLayout::openMix || view == ViewLayout::serato) && w >= (showVideo ? 340 : 440))
-                           || ((view == ViewLayout::virtualDj || view == ViewLayout::rekordbox) && w >= 370);
-        d->setDense (h < 360);
-        d->setViewLayout (view, deckWaves && showWaveforms);
-        d->setShowJog (wantsJog && h >= 355);
+        const int cols = 4, pad = 24, label = 22;
+        std::vector<juce::Image> shots;
+        int cellW = 0, cellH = 0;
+        for (auto sz : sizes)
+        {
+            c.setBounds (0, 0, sz.x, sz.y);
+            if (after) after();
+            c.setVisible (true);
+            shots.push_back (c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f));
+            cellW = juce::jmax (cellW, sz.x);
+            cellH = juce::jmax (cellH, sz.y);
+        }
+        const int rows = ((int) shots.size() + cols - 1) / cols;
+        const int perRow = juce::jmin (cols, (int) shots.size());
+        // Pack row by row with each tile at its own size.
+        std::vector<int> rowH ((size_t) rows, 0), rowW ((size_t) rows, 0);
+        for (size_t i = 0; i < shots.size(); ++i)
+        {
+            rowH[i / cols] = juce::jmax (rowH[i / cols], sizes[i].y);
+            rowW[i / cols] += sizes[i].x + pad;
+        }
+        int W = pad, H = pad;
+        for (int r = 0; r < rows; ++r) { W = juce::jmax (W, rowW[(size_t) r] + pad); H += rowH[(size_t) r] + label + pad; }
+        juce::ignoreUnused (perRow, cellW, cellH);
+        juce::Image img (juce::Image::ARGB, W, H, true);
+        juce::Graphics g (img);
+        g.fillAll (juce::Colour (0xff3a3f4a));
+        int y = pad;
+        for (int r = 0; r < rows; ++r)
+        {
+            int x = pad;
+            for (size_t i = (size_t) r * cols; i < juce::jmin (shots.size(), (size_t) (r + 1) * cols); ++i)
+            {
+                g.setColour (juce::Colours::white);
+                g.setFont (16.0f);
+                g.drawText (juce::String (sizes[i].x) + " x " + juce::String (sizes[i].y), x, y, sizes[i].x, label, juce::Justification::centredLeft);
+                g.drawImageAt (shots[i], x, y + label);
+                g.setColour (juce::Colours::yellow.withAlpha (0.6f));
+                g.drawRect (x - 1, y + label - 1, sizes[i].x + 2, sizes[i].y + 2);
+                x += sizes[i].x + pad;
+            }
+            y += rowH[(size_t) r] + label + pad;
+        }
+        const auto f = dir.getChildFile (name + ".png");
+        f.deleteFile();
+        juce::FileOutputStream out (f);
+        juce::PNGImageFormat().writeImageToStream (img, out);
+    };
+
+    const Sizes deckSizes { { 300, 400 }, { 360, 400 }, { 440, 360 }, { 520, 420 },
+                            { 380, 520 }, { 620, 520 }, { 820, 600 }, { 1100, 760 } };
+    const Sizes mixerSizes { { 260, 330 }, { 300, 330 }, { 340, 420 }, { 420, 460 },
+                             { 300, 600 }, { 520, 560 }, { 640, 760 } };
+    const Sizes fxSizes { { 560, 56 }, { 520, 60 }, { 900, 70 }, { 1400, 70 }, { 700, 110 }, { 1800, 90 } };
+    const Sizes libSizes { { 320, 140 }, { 480, 240 }, { 800, 320 }, { 1400, 500 } };
+    const Sizes waveSizes { { 200, 85 }, { 420, 100 }, { 900, 180 }, { 1400, 320 } };
+    const Sizes autoSizes { { 260, 110 }, { 320, 300 }, { 420, 560 } };
+
+    const auto savedLayout = current.layout;
+    const int savedFx = fxMode;
+    for (int v = 0; v < (int) om::viewLayoutNames.size(); ++v)
+    {
+        current.layout = (ViewLayout) v;
+        resized();
+        const juce::String vn = juce::String (v) + "-" + juce::String (om::viewLayoutNames[(size_t) v]).replaceCharacters (" ", "_");
+        sheet ("deck-" + vn, deckA, deckSizes, [this] { configureDeck (deckA); });
+        if (v == 0)
+        {
+            for (int m = 0; m < 2; ++m)
+            {
+                setFxMode (m);
+                mixer.setShowBeatFx (m == 0);
+                sheet (juce::String ("mixer-") + (m == 0 ? "beatfx" : "3fx"), mixer, mixerSizes, {});
+                if (m == 1) sheet ("fx-" + vn, fxPanel, fxSizes, [this, v] { fxPanel.setPresentation ((ViewLayout) v, 0); });
+            }
+        }
+        else
+            sheet ("fx-" + vn, fxPanel, fxSizes, [this, v] { fxPanel.setPresentation ((ViewLayout) v, 0); });
     }
+    current.layout = ViewLayout::openMix;
+    resized();
+    sheet ("library", libraryView, libSizes, {});
+    sheet ("waveforms", waveforms, waveSizes, [this] { waveforms.setLaneHeight (juce::jmax (20, (waveforms.getHeight() - 1 - om::WaveformStrip::phaseBarHeight) / 2)); });
+    sheet ("automix", automixPanel, autoSizes, {});
+    sheet ("topbar", topBar, { { 1334, Size::topBar }, { 1600, Size::topBar }, { 2000, Size::topBar } }, {});
+    current.layout = savedLayout;
+    setFxMode (savedFx);
+    resized();
 }
 
 //==============================================================================

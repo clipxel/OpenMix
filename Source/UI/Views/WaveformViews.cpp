@@ -255,6 +255,7 @@ WaveformStrip::WaveformStrip (AudioEngine& e) : engine (e)
         lanes[(size_t) d] = std::make_unique<ScrollingWaveform> (engine.deck (d));
         auto* l = lanes[(size_t) d].get();
         addChildComponent (l);
+        ControlLayout::setFixed (*l);                   // both lanes always the same width, playheads lined up
         l->onZoom = [this] (double f) { zoomBy (f); };
     }
     addAndMakeVisible (zoomIn);
@@ -347,7 +348,7 @@ void WaveformStrip::paint (juce::Graphics& g)
                                bar.withTrimmedLeft (8.0f), font (Type::micro, Weight::semibold),
                                locked ? colour (Col::play) : colour (Col::textSecondary), juce::Justification::centredLeft);
         }
-        else
+        else if (bar.getWidth() > 320.0f)
         {
             Text::draw (g, juce::String::fromUTF8 ("FASE — los dos decks deben estar sonando"), bar.withTrimmedLeft (8.0f),
                         font (Type::micro, Weight::semibold), colour (Col::textDisabled), juce::Justification::centredLeft);

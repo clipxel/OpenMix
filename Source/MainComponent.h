@@ -155,6 +155,8 @@ private:
 public:
     void editPanelsForSnapshot()                 { setPanelEditing (true); }
     void editControlsForSnapshot();
+    void panelSweepForSnapshot (const juce::File& dir);
+    void configureDeck (om::DeckView&);
     void moveControlForSnapshot (const juce::String& spec);
     void movePanelForSnapshot (int what, int target, int zone)
     {

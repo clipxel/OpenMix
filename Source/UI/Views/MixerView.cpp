@@ -235,12 +235,17 @@ MixerView::MixerView (AudioEngine& e) : engine (e)
 
 void MixerView::setShowBeatFx (bool s)
 {
+    wantBeatFx = s;
+    resized();
+    repaint();
+}
+
+void MixerView::applyBeatFxVisibility (bool s)
+{
     showBeatFx = s;
     for (auto* c : std::initializer_list<juce::Component*> { &beatDown, &beatUp, &fxSelect, &chSelect, &fxLevel, &fxOn, &fxTime, &tapBtn, &autoBtn, &xpad })
         c->setVisible (s);
     for (auto& b : bandBtns) b->setVisible (s);
-    resized();
-    repaint();
 }
 
 void MixerView::selectColor (int c)
@@ -467,7 +472,10 @@ void MixerView::resized()
     const ControlLayout::Scope controlLayout (*this, "mixer");
     auto r = getLocalBounds().reduced (Space::sm, Space::sm);
 
-    // BEAT FX column on the right, full height (as on the mixer).
+    // BEAT FX column on the right, full height (as on the mixer). A mixer panel too narrow for it
+    // and two channels leaves it out, so the channels keep their knobs.
+    if (const bool fits = wantBeatFx && getWidth() >= 340; fits != showBeatFx)
+        applyBeatFxVisibility (fits);
     const int fxW = juce::jlimit (96, 124, r.getWidth() / 4);
     fxArea = showBeatFx ? r.removeFromRight (fxW) : juce::Rectangle<int>();
     if (showBeatFx) r.removeFromRight (Space::xs);
@@ -475,7 +483,7 @@ void MixerView::resized()
     // Under the channels, across: crossfader block, and above it SOUND COLOR FX.
     // The crossfader block: one row under the crossfader (assign · curve · assign) when it fits,
     // otherwise the assign switches above and the curve below.
-    const bool xfOneRow = r.getWidth() >= 360;
+    const bool xfOneRow = r.getWidth() >= 430;            // the curve (SUAVE · CORTE · POTENCIA) keeps its names
     auto xfBlock = r.removeFromBottom (xfOneRow ? 48 : 66);
     r.removeFromBottom (Space::xs);
     // With VIDEO, SOUND COLOR FX moves up into the band under the picture (see below), so the
@@ -514,7 +522,7 @@ void MixerView::resized()
         // Fader (with its meter) beside the knobs, on the inner side: the knobs get the full height.
         const int faderColW = Size::faderWidth + 12;
         auto faderCol = i == 0 ? col.removeFromRight (faderColW) : col.removeFromLeft (faderColW);
-        faderCol = faderCol.removeFromBottom (juce::jmin (faderCol.getHeight(), juce::jmax (110, faderCol.getHeight() * 11 / 20)));
+        faderCol = faderCol.removeFromBottom (juce::jmin (faderCol.getHeight(), juce::jmax (110, faderCol.getHeight() * 13 / 20)));
         auto meterArea = i == 0 ? faderCol.removeFromRight (8) : faderCol.removeFromLeft (8);
         s.meter.setBounds (meterArea.reduced (1, 4));
         s.fader.setBounds (faderCol.withSizeKeepingCentre (Size::faderWidth, faderCol.getHeight()));
@@ -522,15 +530,28 @@ void MixerView::resized()
         auto cueRow = col.removeFromBottom (Size::controlSm);
         s.cue.setBounds (cueRow.withSizeKeepingCentre (juce::jmin (60, cueRow.getWidth()), Size::controlSm));
         col.removeFromBottom (Space::xs);
-        const int kh = juce::jlimit (24, 64, col.getHeight() / knobCount);
+        // The five knobs spread over the whole column (a tall mixer has no empty band under COLOR);
+        // the dials grow with the room, up to a comfortable size.
+        const int rowH = juce::jmax (24, col.getHeight() / knobCount);
+        const int kh = juce::jlimit (24, 76, juce::jmin (rowH, col.getWidth() - 4));
+        // A short mixer (a small panel): every dial the same size, the column even. GAIN and COLOR
+        // a size smaller only when there is room for the EQ to stand out without the column looking uneven.
+        const bool even = kh < 44;
+        const int dial = even ? juce::jlimit (20, 64, juce::jmin ((col.getHeight() - 13) / knobCount, col.getWidth() - 4)) : kh;
         for (auto* k : { &s.trim, &s.hi, &s.mid, &s.low, &s.color })
         {
-            // EQ centred and full size; GAIN and COLOR a little smaller, so the three bands stand out.
             k->setLabelPosition (Knob::LabelPosition::below);
-            // GAIN and COLOR the same smaller dial (COLOR adds the 13 px of its caption).
+            if (even)
+            {
+                // COLOR's row also holds its caption (13 px), so its dial matches the others.
+                const int h = k == &s.color ? dial + 13 : dial;
+                k->setBounds (col.removeFromTop (h).withSizeKeepingCentre (col.getWidth(), h));
+                continue;
+            }
+            // EQ centred and full size; GAIN and COLOR the same smaller dial (COLOR adds its 13 px caption).
             const int small = kh * 7 / 10;
             const int h = k == &s.trim ? small : k == &s.color ? small + 13 : kh;
-            k->setBounds (col.removeFromTop (kh).withSizeKeepingCentre (col.getWidth(), h));
+            k->setBounds (col.removeFromTop (rowH).withSizeKeepingCentre (col.getWidth(), h));
         }
     }
 
@@ -608,12 +629,13 @@ void MixerView::resized()
         grArea = limRow.reduced (0, 5);
         m.removeFromTop (Space::xs);
         clipLabelArea = m.removeFromTop (14);
-        phonesArea = m.removeFromBottom (juce::jlimit (14 + 2 * 24, 14 + 2 * 44, m.getHeight() - 60));
+        // Headphones: two dials with their captions, never squeezed to dots; the meter takes what is left.
+        phonesArea = m.removeFromBottom (juce::jlimit (14 + 2 * 36, 14 + 2 * 44, m.getHeight() - 40));
         masterMeter.setBounds (m.withSizeKeepingCentre (14, m.getHeight() - 8));
 
         auto p = phonesArea;
         p.removeFromTop (14);
-        const int kh = juce::jlimit (20, 46, p.getHeight() / 2);
+        const int kh = juce::jlimit (36, 46, p.getHeight() / 2);
         phones.setBounds (p.removeFromTop (kh).withSizeKeepingCentre (p.getWidth(), kh));
         cueMix.setBounds (p.removeFromTop (kh).withSizeKeepingCentre (p.getWidth(), kh));
     }
@@ -656,7 +678,7 @@ void MixerView::resized()
         f.removeFromBottom (Space::md);
         f.removeFromTop (Space::md);
         // TIME over LEVEL/DEPTH, same size, centred in what is left.
-        const int kh = juce::jlimit (36, 60, f.getHeight() / 2);
+        const int kh = juce::jlimit (36, juce::jmin (76, f.getWidth()), f.getHeight() / 2);
         auto knobs = f.withSizeKeepingCentre (f.getWidth(), juce::jmin (f.getHeight(), 2 * kh));
         fxTime.setBounds (knobs.removeFromTop (knobs.getHeight() / 2));
         fxLevel.setBounds (knobs);
@@ -671,7 +693,7 @@ void MixerView::resized()
             crossfader.setBounds (xfRow.withSizeKeepingCentre (juce::jmin (xfRow.getWidth() - 2 * Space::md, 240), 24));
             x.removeFromTop (Space::xs);
             auto row = x.removeFromTop (20).reduced (Space::md, 0);
-            const int cw = juce::jmin (190, row.getWidth() / 3);
+            const int cw = juce::jmin (200, row.getWidth() - 2 * (90 + Space::sm));
             const int aw = juce::jmin (110, (row.getWidth() - cw) / 2 - Space::sm);
             side (0).assign.setBounds (row.removeFromLeft (aw));
             side (1).assign.setBounds (row.removeFromRight (aw));
@@ -700,8 +722,10 @@ void MixerView::paint (juce::Graphics& g)
     {
         if (! engine.isVisible (sp->index)) continue;
         const auto b = sp->trim.getBounds();
-        auto title = juce::Rectangle<int> (b.getCentreX() - 30, r.getY(), 60, 14).toFloat();
-        Text::draw (g, juce::String ("CH ") + juce::String (sp->index + 1), title, font (Type::caption, Weight::bold),
+        // A narrow strip (a small panel) shows only the number, so it never runs into MASTER.
+        const int tw = juce::jlimit (16, 60, b.getWidth() + 8);
+        auto title = juce::Rectangle<int> (b.getCentreX() - tw / 2, r.getY(), tw, 14).toFloat();
+        Text::draw (g, (tw < 40 ? juce::String() : juce::String ("CH ")) + juce::String (sp->index + 1), title, font (Type::caption, Weight::bold),
                     Theme::get().deckColour (sp->index), juce::Justification::centred);
     }
 

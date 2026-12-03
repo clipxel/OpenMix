@@ -1261,14 +1261,28 @@ void DeckView::resized()
         deckPick[(size_t) k].setBounds (headerArea.getX() + 48 + k * 24, headerArea.getY() - 1, 24, 16);
     r.removeFromTop (Space::xs);
     if (localWaveform.isVisible())
-        localWaveform.setBounds (r.removeFromTop (juce::jlimit (40, 84, r.getHeight() / 5)));
+        localWaveform.setBounds (r.removeFromTop (juce::jlimit (40, 240, r.getHeight() / 5 + juce::jmax (0, r.getHeight() - 440) / 2)));
     overview.setBounds (r.removeFromTop (dense ? 22 : 28));
     r.removeFromTop (gap);
 
     const bool serato = viewLayout == ViewLayout::serato;
     const bool sidePads = viewLayout == ViewLayout::virtualDj && r.getWidth() >= 400 && r.getHeight() >= 205;
     const int padRows = serato ? 1 : 2;
-    const int padRowH = juce::jlimit (26, 40, (r.getHeight() - 150) / 3);
+    // Pads grow with the deck (a large deck gets pads you can hit); without the jog, the room the platter
+    // would take goes to the pads and the transport, so a small deck has no empty band in the middle.
+    int padRowH = juce::jlimit (26, serato ? 72 : 56, (r.getHeight() - 150) / 3);
+    int transportH = serato ? juce::jlimit ((int) Size::transport, 64, r.getHeight() / 9) : (int) Size::transport;
+    if (! showJog && ! sidePads)
+    {
+        const int fixed = padPageRowsHeight + 8 + Size::controlMd + Size::controlSm + 4 * gap;
+        const int spare = r.getHeight() - fixed - padRowH * padRows - transportH;
+        if (spare > 0)
+        {
+            const int grow = juce::jmin (spare * 2 / 3 / padRows, 72 - padRowH);
+            padRowH += juce::jmax (0, grow);
+            transportH = juce::jlimit (Size::transport, 84, transportH + spare - juce::jmax (0, grow) * padRows);
+        }
+    }
     const int padHeight = padPageRowsHeight + 4 + padRowH * padRows + 4;
     juce::Rectangle<int> loopRow;
     if (sidePads || viewLayout == ViewLayout::rekordbox)
@@ -1305,21 +1319,26 @@ void DeckView::resized()
 
     if (sidePads)
     {
-        auto performance = r.removeFromRight (juce::jlimit (200, 280, r.getWidth() / 2));
-        padArea = performance.withSizeKeepingCentre (performance.getWidth(), padHeight);
+        // The pad block grows with the deck (up to square-ish pads), beside the platter.
+        auto performance = r.removeFromRight (juce::jlimit (200, 520, r.getWidth() * 45 / 100));
+        padRowH = juce::jlimit (26, 80, juce::jmin ((performance.getHeight() - padPageRowsHeight - 12) / padRows,
+                                                    (performance.getWidth() - 3 * Space::sm) / 4 - 6));
+        const int sideHeight = padPageRowsHeight + 4 + padRowH * padRows + 4 * padRows;
+        padArea = performance.withSizeKeepingCentre (performance.getWidth(), juce::jmin (performance.getHeight(), sideHeight));
         r.removeFromRight (gap);
     }
 
     if (serato && showJog)
     {
-        const int diameter = juce::jlimit (0, 152, juce::jmin (r.getHeight(), r.getWidth() / 3));
+        const int diameter = juce::jlimit (0, 340, juce::jmin (r.getHeight(), r.getWidth() / 3));
         auto disc = index % 2 == 0 ? r.removeFromLeft (diameter + gap) : r.removeFromRight (diameter + gap);
         jog.setBounds (disc.withSizeKeepingCentre (diameter, diameter));
     }
 
     if (sidePads && showJog)
     {
-        const int diameter = juce::jmin (r.getWidth(), juce::jmax (0, r.getHeight() - 68));
+        // Room under the platter for the transport and the REV / BRAKE row.
+        const int diameter = juce::jmin (r.getWidth(), juce::jmax (0, r.getHeight() - (Size::transport + Size::controlSm + 3 * Space::xs)));
         auto disc = r.removeFromTop (diameter);
         jog.setBounds (disc.withSizeKeepingCentre (diameter, diameter));
         r.removeFromTop (Space::xs);
@@ -1328,9 +1347,12 @@ void DeckView::resized()
     if (showJog && ! serato && ! sidePads)
     {
         // Transport column (left), jog in the middle
-        auto col = r.removeFromLeft (juce::jlimit (72, 96, r.getWidth() / 5));
+        auto col = r.removeFromLeft (juce::jlimit (82, 132, r.getWidth() / 5));      // Q · key lock · SLIP keep their names
         r.removeFromLeft (gap);
-        const int tH = juce::jlimit (30, Size::transport + 4, (col.getHeight() - 52) / 2);
+        // CUE and PLAY grow with the deck, square-ish like a player's buttons.
+        // (SYNC and the Q / key lock / SLIP row above keep their full height.)
+        const int above = Size::controlMd + Size::controlSm + 2 * Space::xs + gap;
+        const int tH = juce::jlimit (24, juce::jmax (Size::transport + 4, col.getWidth() * 3 / 4), (col.getHeight() - above - gap) / 2);
         play.setBounds (col.removeFromBottom (tH));
         col.removeFromBottom (gap);
         cue.setBounds (col.removeFromBottom (tH));
@@ -1384,11 +1406,12 @@ void DeckView::resized()
     else
     {
         // Compact: transport as a row, maximum room elsewhere for waveforms.
-        const int transportHeight = juce::jmin (Size::transport, r.getHeight());
+        const int transportHeight = juce::jmin (transportH, juce::jmax (Size::transport, r.getHeight() - Size::controlSm - Space::xs), r.getHeight());
         const bool transportFirst = serato || viewLayout == ViewLayout::traktor || viewLayout == ViewLayout::virtualDj;
         auto row = transportFirst ? r.removeFromTop (transportHeight) : r.removeFromBottom (transportHeight);
         r.removeFromBottom (Space::xs);
-        const int w = (row.getWidth() - gap * 2) / 3;
+        // CUE and PLAY a little narrower than the SYNC block, so Q, key lock and SLIP keep their names.
+        const int w = (row.getWidth() - gap * 2) * 3 / 10;
         cue.setBounds (row.removeFromLeft (w));
         row.removeFromLeft (gap);
         play.setBounds (row.removeFromLeft (w));
@@ -1432,8 +1455,13 @@ void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
     {
         auto lr = loopRow;
         const bool compact = lr.getWidth() < 360;
+        // Very narrow: beat jump stays on the keyboard and the controller, so the loop buttons keep their names.
+        const bool jumps = lr.getWidth() >= 290;
+        jumpBack.setVisible (jumps);
+        jumpFwd.setVisible (jumps);
         const int spacing = compact ? 2 : Space::xs;
-        const int small = compact ? juce::jlimit (17, 25, (lr.getWidth() - 64) / 7) : 30;
+        const int gridW = compact ? 36 : 52;
+        const int small = compact ? juce::jlimit (17, 30, (lr.getWidth() - 54 - gridW - 8 * spacing) / (jumps ? 6 : 4)) : 30;
         auto take = [&lr, spacing] (int width)
         {
             auto bounds = lr.removeFromLeft (width);
@@ -1447,9 +1475,12 @@ void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
         loopIn.setBounds (take (small));
         loopOut.setBounds (take (small));
         lr.removeFromLeft (compact ? 0 : gap);
-        jumpBack.setBounds (take (small));
-        jumpFwd.setBounds (take (small));
-        gridBtn.setBounds (lr.removeFromLeft (juce::jmin (52, lr.getWidth())));
+        if (jumps)
+        {
+            jumpBack.setBounds (take (small));
+            jumpFwd.setBounds (take (small));
+        }
+        gridBtn.setBounds (lr.removeFromLeft (juce::jmin (gridW, lr.getWidth())));
         loopLabelArea = {};
     }
 
@@ -1457,7 +1488,10 @@ void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
     {
         auto pa = padArea;
         auto tabs = pa.removeFromTop (padPageRowsHeight);
-        const bool narrowPages = tabs.getWidth() < 280;
+        const bool narrowPages = tabs.getWidth() < 280, tinyPages = tabs.getWidth() < 220;
+        padTabs[(size_t) PadMode::hotCue]->setButtonText (tinyPages ? "CUES" : "HOT CUE");
+        padTabs[(size_t) PadMode::sampler]->setButtonText (tinyPages ? "SMPL" : "SAMPLER");
+        padTabs[(size_t) PadMode::slicer]->setButtonText (tinyPages ? "SLICE" : "SLICER");
         padTabs[(size_t) PadMode::cueLoop]->setButtonText (narrowPages ? "C.LOOP" : "CUE LOOP");
         padTabs[(size_t) PadMode::savedLoop]->setButtonText (narrowPages ? "S.LOOP" : "SAVED LOOP");
         padTabs[(size_t) PadMode::slicerLoop]->setButtonText (narrowPages ? "SL.LOOP" : "SLICER LOOP");

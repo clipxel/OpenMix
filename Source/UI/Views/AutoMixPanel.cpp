@@ -239,6 +239,21 @@ void AutoMixPanel::resized()
     mixNowBtn.setBounds (row);
     r.removeFromTop (Space::sm);
 
+    // A short panel: the six modes in one row, no label, and the rest (beats, queue) left out.
+    const bool compact = r.getHeight() < 150;
+    for (auto& b : lengthBtns) b.setVisible (! compact);
+    for (auto* b : { &addSelBtn, &addAllBtn, &shuffleBtn, &clearBtn }) b->setVisible (! compact);
+    list.setVisible (! compact);
+    if (compact)
+    {
+        modeLabelArea = lengthLabelArea = statusArea = {};
+        auto line = r.removeFromTop (juce::jmin (Size::controlSm, r.getHeight()));
+        const int n = (int) AutoMix::Mode::numModes;
+        const int mw = line.getWidth() / n;
+        for (int k = 0; k < n; ++k)
+            modeBtns[(size_t) k].setBounds (line.removeFromLeft (mw));
+        return;
+    }
     {
         modeLabelArea = r.removeFromTop (14);
         const int n = (int) AutoMix::Mode::numModes, perRow = 3;

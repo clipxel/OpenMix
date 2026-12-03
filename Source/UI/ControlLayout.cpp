@@ -55,6 +55,7 @@ std::vector<juce::Component*> ControlLayout::controlsOf (juce::Component& panel)
         if (r.panel.getComponent() == &panel) kind = r.kind;
     for (auto* c : panel.getChildren())
     {
+        if (isFixed (*c)) continue;
         const auto* ov = self.find (kind, idOf (panel, *c));
         if ((c->isVisible() && ! c->getBounds().isEmpty()) || (ov != nullptr && ov->hidden))
             out.push_back (c);
@@ -75,6 +76,7 @@ void ControlLayout::apply (juce::Component& panel, const juce::String& kind)
     if (area.isEmpty()) return;
     for (auto* c : panel.getChildren())
     {
+        if (isFixed (*c)) continue;
         const auto it = p->second.find (idOf (panel, *c));
         if (it == p->second.end()) continue;
         if (it->second.hidden) { c->setVisible (false); continue; }

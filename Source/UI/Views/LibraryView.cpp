@@ -1272,7 +1272,10 @@ void LibraryView::resized()
     auto tb = toolbarArea.reduced (Space::md, 5);
     textSizeBtn.setBounds (tb.removeFromRight (40));
     tb.removeFromRight (Space::xs);
-    search.setBounds (tb.removeFromRight (juce::jlimit (200, 420, tb.getWidth() / 2)));
+    // The search keeps a usable width; the source title takes what is left, or none in a narrow panel.
+    int searchW = juce::jlimit (juce::jmin (200, tb.getWidth()), 420, tb.getWidth() / 2);
+    if (tb.getWidth() - searchW < 90) searchW = tb.getWidth();
+    search.setBounds (tb.removeFromRight (searchW));
     clearSearchBtn.setBounds (search.getBounds().removeFromRight (search.getHeight()).reduced (3));
     table.setBounds (r);
 }
@@ -1292,7 +1295,9 @@ void LibraryView::paint (juce::Graphics& g)
 
     // Toolbar: current source title
     auto tb = toolbarArea.reduced (Space::md, 0).toFloat();
-    Text::draw (g, sourceTitle(), tb.removeFromLeft (tb.getWidth() * 0.45f), font (Type::title, Weight::semibold), colour (Col::textPrimary));
+    const float titleW = (float) search.getX() - tb.getX() - (float) Space::sm;
+    if (titleW > 40.0f)
+        Text::draw (g, sourceTitle(), tb.removeFromLeft (titleW), font (Type::title, Weight::semibold), colour (Col::textPrimary));
 
     // Search icon inside the field
     const auto sb = search.getBounds().toFloat();

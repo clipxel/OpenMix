@@ -131,6 +131,9 @@ void FxPanel::resized()
 {
     const ControlLayout::Scope controlLayout (*this, "fx");
     auto r = getLocalBounds().reduced (Space::md, Space::xs);
+    // Three effects per deck need about 160 px each to keep their names and both knobs readable.
+    const int perSide = presentation == ViewLayout::openMix ? 40 + 3 * 160 + 2 * Space::md : 3 * 130;
+    narrow = (r.getWidth() - Space::xl) / 2 < perSide;
     const int separation = presentation == ViewLayout::openMix ? Space::xl : mixerGap;
     const int half = juce::jmax (0, (r.getWidth() - separation) / 2);
     deckAreas[0] = r.removeFromLeft (half);
@@ -156,23 +159,28 @@ void FxPanel::resized()
         {
             const int index = selectedSlots[(size_t) deck];
             auto& slot = *slots[(size_t) (deck * AudioEngine::numDeckFx + index)];
-            slotButton.setButtonText ("FX " + juce::String (index + 1));
-            slotButton.setBounds (area.removeFromLeft (56).withSizeKeepingCentre (56, 26));
+            slotButton.setButtonText ((area.getWidth() < 300 ? juce::String() : juce::String ("FX ")) + juce::String (index + 1));
+            // FX n · ON · effect · LEVEL · PARAM (rekordbox: ON at the end). Buttons as tall as the row allows.
+            const int bh = juce::jlimit (20, 30, area.getHeight() - 4);
+            const int slotW = area.getWidth() < 300 ? 40 : 56;
+            slotButton.setBounds (area.removeFromLeft (slotW).withSizeKeepingCentre (slotW, bh));
             area.removeFromLeft (Space::xs);
-            if (presentation == ViewLayout::rekordbox)
+            const bool onAtEnd = presentation == ViewLayout::rekordbox;
+            if (onAtEnd)
             {
-                slot.on.setBounds (area.removeFromRight (40).withSizeKeepingCentre (40, 26));
+                slot.on.setBounds (area.removeFromRight (40).withSizeKeepingCentre (40, bh));
                 area.removeFromRight (Space::xs);
             }
-            const int controlWidth = juce::jlimit (40, 78, area.getWidth() / 4);
+            const int controlWidth = juce::jlimit (38, 78, juce::jmin (area.getWidth() / 4, area.getHeight() + 8));
             slot.param.setBounds (area.removeFromRight (controlWidth));
             slot.wet.setBounds (area.removeFromRight (controlWidth));
-            if (presentation == ViewLayout::virtualDj)
+            area.removeFromRight (Space::xs);
+            if (! onAtEnd)
             {
-                slot.on.setBounds (area.removeFromLeft (38).withSizeKeepingCentre (38, 26));
+                slot.on.setBounds (area.removeFromLeft (40).withSizeKeepingCentre (40, bh));
                 area.removeFromLeft (Space::xs);
             }
-            slot.type.setBounds (area.withSizeKeepingCentre (area.getWidth(), 26));
+            slot.type.setBounds (area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 140), bh));
             continue;
         }
 
@@ -214,7 +222,7 @@ void FxPanel::resized()
 
 void FxPanel::paint (juce::Graphics& g)
 {
-    if (presentation != ViewLayout::openMix)
+    if (presentation != ViewLayout::openMix || focused())
     {
         g.setColour (colour (Col::bgRaised));
         for (const auto& area : deckAreas)

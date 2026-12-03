@@ -30,7 +30,10 @@ private:
 
     void showTypeMenu (Slot&);
     void showSlotMenu (int side);
-    bool focused() const { return presentation == ViewLayout::virtualDj || presentation == ViewLayout::rekordbox; }
+    /** One effect per deck at a time (with its FX n selector): the views that show it so, and any view
+        whose row is too narrow for three readable effects per deck. */
+    bool focused() const { return presentation == ViewLayout::virtualDj || presentation == ViewLayout::rekordbox || narrow; }
+    bool narrow = false;
 
     AudioEngine& engine;
     std::vector<std::unique_ptr<Slot>> slots;       // every deck's; the two sides on screen are shown

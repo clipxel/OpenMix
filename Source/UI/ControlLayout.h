@@ -37,6 +37,11 @@ public:
     /** Call at the end of a panel's resized(): registers it and applies the DJ's changes. */
     static void apply (juce::Component& panel, const juce::String& kind);
 
+    /** Parts that must keep the panel's own layout (the two waveform lanes, which have to line up):
+        the editor does not offer them and saved changes are ignored. */
+    static void setFixed (juce::Component& c)                       { c.getProperties().set ("omLayoutFixed", true); }
+    static bool isFixed (const juce::Component& c)                  { return (bool) c.getProperties()["omLayoutFixed"]; }
+
     /** The controls of a panel that the editor offers (visible ones, and those the DJ hid). */
     static std::vector<juce::Component*> controlsOf (juce::Component& panel);
     static juce::String idOf (juce::Component& panel, juce::Component& control);
