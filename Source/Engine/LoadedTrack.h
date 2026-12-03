@@ -32,6 +32,7 @@ struct LoadedTrack
     void setGrid (BeatGrid g) const noexcept      { gridBpm = g.bpm; gridFirst = g.firstBeatSeconds; }
     BeatGrid analysedGrid;                        // as detected / imported, for "reset"
     double loudnessLufs = -100.0;       // integrated loudness, for auto-gain
+    double truePeakDb = 0.0, samplePeakDb = 0.0;            // dBTP: auto-gain never lifts the track past the limiter's ceiling
 
     mutable std::atomic<double> gridBpm { 0.0 }, gridFirst { 0.0 };
 

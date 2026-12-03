@@ -135,6 +135,9 @@ void AudioEngine::loadTrack (int deckIndex, const juce::File& file, TrackMeta me
             if (result->meta.key.isEmpty())
                 result->meta.key = Analysis::detectKey (result->audio, result->sampleRate);   // not analysed yet
             result->loudnessLufs = Analysis::integratedLoudness (result->audio, result->sampleRate);
+            result->truePeakDb = Analysis::truePeakDb (result->audio);
+            result->samplePeakDb = juce::Decibels::gainToDecibels ((double) juce::jmax (result->audio.getMagnitude (0, 0, result->numSamples()),
+                                                                                        result->audio.getMagnitude (1, 0, result->numSamples())), -100.0);
             result->analysedGrid = ! meta.knownGrid.isValid() ? Analysis::detectBeatGrid (result->audio, result->sampleRate)
                                  : meta.alignGridToKicks ? Analysis::alignGridToKicks (result->audio, result->sampleRate, meta.knownGrid)
                                                          : meta.knownGrid;
@@ -155,7 +158,7 @@ void AudioEngine::loadTrack (int deckIndex, const juce::File& file, TrackMeta me
             else if (error.isEmpty())
             {
                 deck (deckIndex).setTrack (result);
-                if (stemAuto.load()) separateStems (deckIndex);
+                if (stemAuto.load() && deckStems[(size_t) deckIndex].load()) separateStems (deckIndex);
                 // Auto-gain sits under the GAIN knob: the knob keeps its place (a controller's centred knob
                 // and the screen agree) and its 0 is the level auto-gain chose; turning it adds or takes away.
                 channel (deckIndex).autoTrimDb = autoGain.load() ? autoGainTrimFor (*result) : 0.0f;
@@ -254,8 +257,16 @@ void AudioEngine::setStemMode (StemMode m)
 {
     stemMode = (int) m;
     for (int d = 0; d < numDecks; ++d)
-        if (deck (d).getStems() != nullptr || stemAuto.load())
+        if (deck (d).getStems() != nullptr || (stemAuto.load() && deckStems[(size_t) d].load()))
             separateStems (d);
+}
+
+void AudioEngine::setDeckStems (int d, bool on)
+{
+    if (! juce::isPositiveAndBelow (d, numDecks)) return;
+    deckStems[(size_t) d] = on;
+    if (on) separateStems (d);
+    else    deck (d).setStems (nullptr);       // the separation of this track stops (nobody holds its result)
 }
 
 void AudioEngine::setAutoGain (bool on)
@@ -272,7 +283,13 @@ float AudioEngine::autoGainTrimFor (const LoadedTrack& t) const
 {
     if (t.loudnessLufs <= -70.0)
         return 0.0f;
-    return (float) juce::jlimit (-12.0, 6.0, (double) autoGainTargetLufs.load() - t.loudnessLufs);   // gentle boosts only
+    // Like rekordbox's analysis gain, but clean: a track is lifted towards the target only while its
+    // peaks stay under the limiter's ceiling (its samples, and its inter-sample peaks with 2 dB of grace,
+    // which the limiter rounds off unnoticed). Boosting a track already mastered to 0 dBFS would
+    // only feed the limiter (louder on paper, squashed in the speakers), so such a track keeps its level.
+    const double toTarget = (double) autoGainTargetLufs.load() - t.loudnessLufs;
+    const double room = (double) masterLimiter.ceilingDb.load() - juce::jmax (t.samplePeakDb, t.truePeakDb - 2.0);
+    return (float) juce::jlimit (-12.0, 6.0, juce::jmin (toTarget, room));
 }
 
 juce::String AudioEngine::BeatFxSection::targetName (int t)
@@ -702,10 +719,24 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int, fl
         runBeatFx (masterFx, fxBands[numDecks], mL, mR, numSamples, *decks[(size_t) clock]);
     }
 
+    // Mix headroom: two loud tracks at full fader add up 3 to 6 dB over one, and the limiter would
+    // squash that. Like a DJ riding the master during a blend, the sum is kept at the power of one
+    // deck: 1/√(Σ heard²), from the faders and crossfader (not the audio, so it never pumps), smoothed.
+    float headroomTarget = 1.0f;
+    if (mixHeadroom.load() && mode != separateDecks)
+    {
+        float power = 0.0f;
+        for (int i = 0; i < numDecks; ++i)
+            if (decks[(size_t) i]->isPlaying())
+                power += juce::square (lastFaderGain[(size_t) i] * lastXfGain[(size_t) i]);
+        if (power > 1.0f) headroomTarget = 1.0f / std::sqrt (power);
+    }
+    const float headroomCoef = 1.0f - std::exp (-1.0f / (0.25f * (float) currentRate.load()));   // ~250 ms
     masterGain.setTargetValue (masterDbToGain (masterDb.load()));
     for (int s = 0; s < numSamples; ++s)
     {
-        const float g = masterGain.getNextValue();
+        headroomGain += (headroomTarget - headroomGain) * headroomCoef;
+        const float g = masterGain.getNextValue() * headroomGain;
         mL[s] *= g;
         mR[s] *= g;
     }

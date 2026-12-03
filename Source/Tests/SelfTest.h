@@ -34,5 +34,7 @@ namespace om
 
     /** Separates a file with the real models (installed in the data folder) and writes the stems as WAV. */
     int runStemsTest (const juce::File& audio, bool fast, const juce::File& outDir);
+    int runQualityTest (const juce::File& audio);
+    int runGainScan (const juce::File& folder, float targetLufs);
     int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce::File& usbRoot = {});
 }

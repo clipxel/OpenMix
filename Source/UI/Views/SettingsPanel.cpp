@@ -130,7 +130,7 @@ SettingsPanel::SettingsPanel (AudioEngine& e, Library& l) : engine (e), library 
     stemMode.setCompact (true);
     stemMode.onChange = [this] (int i)
     {
-        engine.setStemMode (i == 0 ? StemMode::quality : StemMode::fast);
+        engine.setStemMode (i == 1 ? StemMode::quality : StemMode::fast);
         if (onStemsChanged) onStemsChanged();
     };
     addChildComponent (stemMode);
@@ -139,8 +139,18 @@ SettingsPanel::SettingsPanel (AudioEngine& e, Library& l) : engine (e), library 
     addChildComponent (eqMode);
     stemAutoToggle.onClick = [this] { engine.setStemAuto (stemAutoToggle.getToggleState()); if (onStemsChanged) onStemsChanged(); };
     addChildComponent (stemAutoToggle);
-    autoGainToggle.onClick = [this] { engine.setAutoGain (autoGainToggle.getToggleState()); };
+    autoGainToggle.onClick = [this] { engine.setAutoGain (autoGainToggle.getToggleState()); autoGainLevel.setEnabled (autoGainToggle.getToggleState()); };
     addChildComponent (autoGainToggle);
+    autoGainLevel.setCompact (true);
+    autoGainToggle.setTooltip ("Nivel al que el auto-gain lleva cada tema, en LUFS. -9 es como rekordbox; -14 deja más margen "
+                              "antes del limitador cuando suenan dos temas a la vez."_u);
+    autoGainLevel.onChange = [this] (int i) { engine.setAutoGainTarget (autoGainLevels[(size_t) juce::jlimit (0, 3, i)]); if (onStemsChanged) onStemsChanged(); };
+    addChildComponent (autoGainLevel);
+    mixHeadroomToggle.setTooltip ("Mientras suenan dos temas fuertes con los faders arriba, el master se mantiene al nivel de uno solo "
+                                  "(como un DJ que baja el master al mezclar), así el limitador no aplasta el sonido. "
+                                  "Depende de los faders y el crossfader, no del audio: no bombea."_u);
+    mixHeadroomToggle.onClick = [this] { engine.mixHeadroom = mixHeadroomToggle.getToggleState(); if (onStemsChanged) onStemsChanged(); };
+    addChildComponent (mixHeadroomToggle);
     helpCommunity.onClick = [] { Contact::open (Contact::community()); };
     helpInstagram.onClick = [] { Contact::open (Contact::instagramChat()); };
     helpReport.onClick = [this] { close(); if (onOpenFeedback) onOpenFeedback(); };
@@ -504,7 +514,7 @@ void SettingsPanel::setSection (int s)
     if (s == audio) audioView.refresh();
     for (auto& b : swatches) b->setVisible (s == appearance);
     hexField.setVisible (s == appearance);
-    for (auto* c : std::initializer_list<juce::Component*> { &laneSlider, &resetSizes, &xfCurve, &limCeiling, &autoGainToggle, &autoCueToggle, &stemMode, &stemAutoToggle, &eqMode })
+    for (auto* c : std::initializer_list<juce::Component*> { &laneSlider, &resetSizes, &xfCurve, &limCeiling, &autoGainToggle, &autoGainLevel, &mixHeadroomToggle, &autoCueToggle, &stemMode, &stemAutoToggle, &eqMode })
         c->setVisible (s == layout);
     for (auto* c : std::initializer_list<juce::Component*> { &ctrlTab, &vinylToggle, &learnShift, &learnBtn, &cancelLearnBtn, &bindingBox })
         c->setVisible (s == controllers);
@@ -535,8 +545,16 @@ void SettingsPanel::syncLayoutControls()
         limCeiling.setSelected (ceil > -0.3f ? 0 : ceil > -0.75f ? 1 : 2);
     }
     autoGainToggle.setToggleState (engine.autoGain.load(), juce::dontSendNotification);
+    {
+        const float t = engine.autoGainTargetLufs.load();
+        int best = 1;
+        for (int i = 0; i < 4; ++i) if (std::abs (autoGainLevels[i] - t) < std::abs (autoGainLevels[best] - t)) best = i;
+        autoGainLevel.setSelected (best);
+        autoGainLevel.setEnabled (engine.autoGain.load());
+    }
+    mixHeadroomToggle.setToggleState (engine.mixHeadroom.load(), juce::dontSendNotification);
     autoCueToggle.setToggleState (engine.deck (0).isAutoCue(), juce::dontSendNotification);
-    stemMode.setSelected (engine.stemMode.load() == (int) StemMode::quality ? 0 : 1);
+    stemMode.setSelected (engine.stemMode.load() == (int) StemMode::quality ? 1 : 0);
     stemAutoToggle.setToggleState (engine.stemAuto.load(), juce::dontSendNotification);
     eqMode.setSelected (engine.stemEq.load() ? 1 : 0);
     hexField.setText ("#" + accent().toDisplayString (false), false);
@@ -636,7 +654,12 @@ void SettingsPanel::resized()
         c.removeFromTop (Space::lg + 28);
         limCeiling.setBounds (c.removeFromTop (24).withWidth (300));
         c.removeFromTop (Space::md);
-        autoGainToggle.setBounds (c.removeFromTop (24).withWidth (460));
+        {
+            auto row = c.removeFromTop (24);
+            autoGainToggle.setBounds (row.removeFromLeft (300));
+            autoGainLevel.setBounds (row.removeFromLeft (220));
+        }
+        mixHeadroomToggle.setBounds (c.removeFromTop (24).withWidth (620));
         autoCueToggle.setBounds (c.removeFromTop (24).withWidth (460));
         c.removeFromTop (Space::lg + 32);
         stemMode.setBounds (c.removeFromTop (24).withWidth (300));
@@ -696,7 +719,7 @@ void SettingsPanel::paint (juce::Graphics& g)
             title ("Limitador master (true peak): techo");
             if (stemMode.isVisible())
                 drawSectionTitle (g, stemMode.getBounds().toFloat().translated (0.0f, -28.0f).withHeight (20.0f).withWidth (560.0f),
-                                  juce::String::fromUTF8 ("Stems: Calidad (más limpio, unos 20 s por tema) o Rápido (unos 3 s por tema)"));
+                                  juce::String::fromUTF8 ("Stems: Rápido (anda en cualquier compu) o Calidad (más limpio, para compus potentes)"));
             if (eqMode.isVisible())
                 drawSectionTitle (g, eqMode.getBounds().toFloat().translated (0.0f, -28.0f).withHeight (20.0f).withWidth (760.0f),
                                   juce::String::fromUTF8 ("Ecualizador: STEMS = graves beat (bombo y bajo) · medios voz ↔ melodía · agudos hi-hats"));

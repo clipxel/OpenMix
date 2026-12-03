@@ -164,9 +164,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## FFmpeg (formatos de audio)
+## FFmpeg (formatos de audio y video)
 
-OpenMix incluye las bibliotecas libavformat, libavcodec, libavutil y libswresample de FFmpeg 8.1.4
+OpenMix incluye las bibliotecas libavformat, libavcodec, libavutil, libswresample y libswscale de FFmpeg 8.1.4
 (https://ffmpeg.org), bajo la GNU Lesser General Public License, versión 2.1 o posterior (texto completo en
 `external/ffmpeg/COPYING.LGPLv2.1`). Se cargan como bibliotecas compartidas separadas, que se pueden
 reemplazar por otra compilación compatible. Se compilan sin componentes GPL ni no libres, solo con

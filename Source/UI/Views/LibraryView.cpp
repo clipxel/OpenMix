@@ -1,4 +1,5 @@
 #include "LibraryView.h"
+#include "../ControlLayout.h"
 #include <set>
 #include "../../Engine/AudioEngine.h"
 #include "../../Library/MetadataReader.h"
@@ -552,7 +553,11 @@ LibraryView::LibraryView (Library& l, AudioEngine& e, DeviceMonitor& d) : librar
     search.setIndents (28, 0);
     search.setJustification (juce::Justification::centredLeft);
     search.addListener (this);
+    search.setBorder ({ 1, 1, 1, 28 });                  // room for the X at the end
     addAndMakeVisible (search);
+    clearSearchBtn.setTooltip ("Borrar la búsqueda (Esc)"_u);
+    clearSearchBtn.onClick = [this] { clearSearch(); search.grabKeyboardFocus(); };
+    addChildComponent (clearSearchBtn);
 
     addAndMakeVisible (addFolderBtn);
     addAndMakeVisible (newListBtn);
@@ -632,8 +637,23 @@ void LibraryView::changeListenerCallback (juce::ChangeBroadcaster*)
     repaint (statusArea);
 }
 
+void LibraryView::clearSearch()
+{
+    clearSearchBtn.setVisible (false);
+    if (search.getText().isEmpty()) return;
+    search.setText ({}, false);
+    if (source.kind == Source::Kind::computer) searchComputer ({});
+    rebuildRows();
+}
+
 void LibraryView::selectSource (Source s)
 {
+    // Another folder or list (on screen or with the controller): the search starts over there.
+    if (! (s == source) && search.getText().isNotEmpty())
+    {
+        search.setText ({}, false);
+        clearSearchBtn.setVisible (false);
+    }
     source = s;
     tree->repaintAll();
     if (s.kind == Source::Kind::explorer)      loadExplorerFolder (s.path);
@@ -1225,6 +1245,7 @@ void LibraryView::showRowMenu (int row)
 //==============================================================================
 void LibraryView::resized()
 {
+    const ControlLayout::Scope controlLayout (*this, "library");
     auto r = getLocalBounds();
     if (showSidebar)
     {
@@ -1252,6 +1273,7 @@ void LibraryView::resized()
     textSizeBtn.setBounds (tb.removeFromRight (40));
     tb.removeFromRight (Space::xs);
     search.setBounds (tb.removeFromRight (juce::jlimit (200, 420, tb.getWidth() / 2)));
+    clearSearchBtn.setBounds (search.getBounds().removeFromRight (search.getHeight()).reduced (3));
     table.setBounds (r);
 }
 

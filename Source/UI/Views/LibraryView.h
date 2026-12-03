@@ -26,6 +26,9 @@ public:
     void setShowSidebar (bool);
     bool isShowingSidebar() const noexcept        { return showSidebar; }
     void focusSearch()                             { search.grabKeyboardFocus(); }
+    /** Tests: type into the search, and what it holds. */
+    void typeSearch (const juce::String& t)        { search.setText (t, true); }
+    juce::String searchText() const                { return search.getText(); }
     void moveSelection (int delta);                 // controller browse knob: in the list it is on
     /** Browse knob pushed: switches between the track list and the sidebar (playlists, folders…). */
     void browseFocusToggle();
@@ -84,11 +87,14 @@ private:
     void browseTracks();
     void textEditorTextChanged (juce::TextEditor&) override
     {
+        clearSearchBtn.setVisible (search.getText().isNotEmpty());
         browseTracks();
         if (source.kind == Source::Kind::computer) searchComputer (search.getText());
         else rebuildRows();
     }
-    void textEditorEscapeKeyPressed (juce::TextEditor&) override { search.clear(); rebuildRows(); }
+    void textEditorEscapeKeyPressed (juce::TextEditor&) override { clearSearch(); }
+    /** Empties the search (the X, Esc, or another folder chosen): nothing else moves, not even the knob. */
+    void clearSearch();
 
     // TableListBoxModel
     int  getNumRows() override                     { return (int) rows.size(); }
@@ -141,6 +147,7 @@ public:
     std::function<void()> onSidebarResized;            // persist the width
 private:
     juce::TextEditor search;
+    Button clearSearchBtn { {}, Icon::close, Button::Style::ghost };   // inside the search box, at its end
     Button textSizeBtn { "Aa", Icon::none, Button::Style::ghost };
     int textSize = 0;
     float textScale() const noexcept               { return textSize == 2 ? 1.8f : textSize == 1 ? 1.4f : 1.0f; }

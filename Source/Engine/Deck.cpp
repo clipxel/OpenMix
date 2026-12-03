@@ -1056,7 +1056,10 @@ void Deck::render (float* left, float* right, int numSamples)
     stemEqActive = stemEqWanted && sd != nullptr;
     if (stemEqActive)
     {
-        const float low = stemEqGain (eqKnob[0]), high = stemEqGain (eqKnob[2]), mid = eqKnob[1];
+        // A physical knob never rests exactly on its centre (MIDI 63 or 64): near it, the part is untouched,
+        // so the track plays as it is instead of through the separation.
+        auto centred = [] (float v) { return std::abs (v - 0.5f) < 0.025f ? 0.5f : v; };
+        const float low = stemEqGain (centred (eqKnob[0])), high = stemEqGain (centred (eqKnob[2])), mid = centred (eqKnob[1]);
         const float voice = mid < 0.5f ? (2.0f * mid) * (2.0f * mid) : 1.0f;
         const float melody = mid > 0.5f ? (2.0f * (1.0f - mid)) * (2.0f * (1.0f - mid)) : 1.0f;
         // MID only trades voice and melody: the beat (LOW) and the hi-hats (HIGH) stay as they are.

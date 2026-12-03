@@ -4,6 +4,7 @@
 #include "Engine/AudioEngine.h"
 #include "Library/Library.h"
 #include "UI/Workspace.h"
+#include "UI/DockLayout.h"
 #include "UI/Views/TopBar.h"
 #include "UI/Views/WaveformViews.h"
 #include "UI/Views/DeckView.h"
@@ -19,6 +20,8 @@
 #include "Control/KeyboardControl.h"
 #include "Control/AutoMix.h"
 #include "UI/Views/AutoMixPanel.h"
+#include "UI/Views/VideoMonitor.h"
+#include "Engine/VideoMixer.h"
 #include "UI/Views/FeedbackCard.h"
 #include "Library/VolumeCueStore.h"
 
@@ -42,12 +45,23 @@ public:
     /** Goodbye card now and then (2nd close, then every 8th) unless turned off. True if shown: `quit`
         runs when the user is done. */
     bool offerFeedbackBeforeQuit (std::function<void()> quit);
+    /** Closing never happens by accident (a stray click on the red button in the middle of a set):
+        asks first, then runs quit. A second request while asking is ignored. */
+    void confirmQuit (std::function<void()> quit);
     void showFeedback (om::FeedbackCard::Kind, std::function<void()> after = {});
     void showFeedbackForSnapshot (bool goodbye)    { showFeedback (goodbye ? om::FeedbackCard::Kind::goodbye : om::FeedbackCard::Kind::report); }
     std::unique_ptr<juce::Component> gridEditorForSnapshot() { return deckA.makeGridEditor(); }
     void showAutoMixForSnapshot()                 { automixOpen = true; automix.add (libraryView.visibleTracks()); resized(); frame(); }
     void setViewForSnapshot (int value)           { current.layout = (om::ViewLayout) juce::jlimit (0, (int) om::viewLayoutNames.size() - 1, value); resized(); }
     void setFxModeForSnapshot (int m)             { setFxMode (m); }
+    void showVideoForSnapshot (const juce::StringArray& clips)
+    {
+        showVideo = true;
+        videoMonitor.setForceActive (true);
+        for (int i = 0; i < clips.size(); ++i) videoMixer.loadClip (i / om::VideoMixer::numPads, i % om::VideoMixer::numPads, juce::File (clips[i]));
+        resized();
+    }
+    void triggerClipForSnapshot (int layer, int pad)  { videoMixer.trigger (layer, pad); }
     void showPadPageForSnapshot (int pages)       // 100 + page: that page directly (also the ones off the rows)
     {
         if (pages >= 100) { deckA.showPadPage (pages - 100); deckB.showPadPage (pages - 100); return; }
@@ -108,12 +122,46 @@ private:
     void setFxMode (int);
     void showViewMenu (juce::Component&);
     void zoomWaveforms (double factor);
-    bool showWaveforms = true, showMixer = true, showLibrary = true, showDeckFx = true;
+    bool showWaveforms = true, showMixer = true, showLibrary = true, showDeckFx = true, showVideo = false;
+    om::VideoMixer videoMixer { engine };
+    om::VideoMonitor videoMonitor { videoMixer, engine };   // VIDEO: master picture between the mixer channels
     om::GoogleDrive drive;
     std::set<juce::String> driveRetried;     // Drive songs being fetched again after they did not open                   // Google Drive folders as a music source (songs played from temporary copies)
     om::LibraryView libraryView { library, engine, devices };
     void cleanDriveCache (bool all);         // temporary copies of Drive songs no deck has loaded
-    std::unique_ptr<Splitter> splitter, waveSplitter;
+    // Panels (Premiere/OBS style): the arrangement is a tree of rows and columns; each built-in view
+    // has its own (as the user resized it), and the user can save arrangements of their own.
+    struct CustomDock { juce::String name; om::ViewLayout base = om::ViewLayout::openMix; om::DockNode tree; };
+    std::array<om::DockNode, om::viewLayoutNames.size()> presetDocks;
+    std::vector<CustomDock> customDocks;
+    int activeCustom = -1;                       // −1: the built-in arrangement of current.layout
+    om::DockNode& activeDock()                   { return activeCustom >= 0 ? customDocks[(size_t) activeCustom].tree : presetDocks[(size_t) current.layout]; }
+    om::DockLayout::Host dockHost();
+    std::vector<om::DockLayout::Placed> dockPlaced;
+    std::vector<om::DockLayout::Handle> dockHandles;
+    std::vector<std::unique_ptr<Splitter>> handleViews;
+    juce::Component* panelComponent (om::PanelId);
+    class PanelEditor;
+    std::unique_ptr<PanelEditor> panelEditor;    // Vista › Editar paneles: drag a panel onto another
+    void setPanelEditing (bool);
+    void showWindowsMenu (juce::Component&);
+    bool* panelVisibility (om::PanelId);
+    bool canClosePanel (om::PanelId p)            { return panelVisibility (p) != nullptr; }
+    bool closePanel (om::PanelId);
+    juce::String arrangementKey() const;
+    void saveCustomDock();
+    juce::var docksToVar() const;
+    void docksFromVar (const juce::var&);
+public:
+    void editPanelsForSnapshot()                 { setPanelEditing (true); }
+    void editControlsForSnapshot();
+    void moveControlForSnapshot (const juce::String& spec);
+    void movePanelForSnapshot (int what, int target, int zone)
+    {
+        om::DockLayout::move (activeDock(), (om::PanelId) what, (om::PanelId) target, (om::DockLayout::Zone) zone);
+        resized();
+    }
+private:
     om::Actions actions { engine, { [this] (int d) { loadToDeck (libraryView.selectedTrack(), d); },
                                     [this] (int delta) { libraryView.moveSelection (delta); },
                                     [this] { toggleRecord(); },

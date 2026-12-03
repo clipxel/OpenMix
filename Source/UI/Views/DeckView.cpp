@@ -1,4 +1,5 @@
 #include "DeckView.h"
+#include "../ControlLayout.h"
 #include "../../Library/Library.h"
 #include <thread>
 
@@ -186,7 +187,9 @@ JogWheel::JogWheel (Deck& d) : deck (d)
 void JogWheel::refresh()
 {
     const auto p = deck.getPosition();
-    if (std::abs (p - lastPos) > 1.0e-9)
+    if (video != nullptr && (video->isOpening (deck.getIndex()) || video->isActive()))
+        repaint();                                     // the picture changes by itself (opening, clips, titles)
+    else if (std::abs (p - lastPos) > 1.0e-9)
     {
         lastPos = p;
         repaint();
@@ -199,8 +202,58 @@ float JogWheel::angleAt (juce::Point<float> p) const
     return std::atan2 (p.x - c.x, c.y - p.y);
 }
 
+void JogWheel::paintVideo (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    const int d = deck.getIndex();
+    const auto deckCol = Theme::get().deckColour (d);
+    const bool has = deck.hasTrack();
+    const double len = deck.getLength(), pos = deck.getPosition();
+
+    // The picture in 16:9, as large as fits, with a thin progress line under it.
+    constexpr float bar = 4.0f, gap = 3.0f;
+    auto area = bounds.withTrimmedBottom (bar + gap);
+    const float w = juce::jmin (area.getWidth(), area.getHeight() * 16.0f / 9.0f);
+    const auto pic = juce::Rectangle<float> (w, w * 9.0f / 16.0f).withCentre (area.getCentre());
+    {
+        juce::Graphics::ScopedSaveState state (g);
+        juce::Path shape;
+        shape.addRoundedRectangle (pic, Radius::md);
+        g.reduceClipRegion (shape);
+        video->paintDeck (g, pic, d);
+    }
+    const auto l = video->layers();
+    const bool onAir = (d == l.left && l.mix < 0.999f) || (d == l.right && l.mix > 0.001f);
+    g.setColour (onAir ? deckCol : colour (Col::line));
+    g.drawRoundedRectangle (pic.reduced (0.5f), Radius::md, onAir ? 2.0f : 1.0f);
+
+    auto progress = juce::Rectangle<float> (pic.getX(), pic.getBottom() + gap, pic.getWidth(), bar);
+    g.setColour (deckCol.withAlpha (has ? 0.18f : 0.08f));
+    g.fillRoundedRectangle (progress, bar * 0.5f);
+    if (has && len > 0.0)
+    {
+        const bool ending = deck.isPlaying() && len - pos < 30.0;
+        g.setColour (ending ? colour (Col::warning) : deckCol);
+        g.fillRoundedRectangle (progress.withWidth (progress.getWidth() * (float) juce::jlimit (0.0, 1.0, pos / len)), bar * 0.5f);
+    }
+
+    // State in a corner: remaining time, or what is going on with the picture.
+    juce::String text;
+    if (! has)                                       text = "DECK " + juce::String (d + 1);
+    else if (video->isOpening (d))                  text = "Abriendo video..."_u;
+    else                                             text = "-" + formatTime (len - pos, false);
+    const auto f = font (Type::label, Weight::semibold);
+    const float tw = juce::GlyphArrangement::getStringWidth (f, text) + 12.0f;
+    auto tag = juce::Rectangle<float> (tw, 20.0f).withPosition (pic.getRight() - tw - 6.0f, pic.getY() + 6.0f);
+    if (! has) tag = tag.withCentre (pic.getCentre());
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.fillRoundedRectangle (tag, Radius::sm);
+    Text::drawTabular (g, text, tag, f, colour (Col::textPrimary), juce::Justification::centred);
+}
+
 void JogWheel::paint (juce::Graphics& g)
 {
+    if (video != nullptr) { paintVideo (g); return; }
     auto bounds = getLocalBounds().toFloat();
     const float d = juce::jmin (bounds.getWidth(), bounds.getHeight()) - 2.0f;
     auto disc = juce::Rectangle<float> (d, d).withCentre (bounds.getCentre());
@@ -276,6 +329,7 @@ void JogWheel::mouseDown (const juce::MouseEvent& e)
     dragging = true;
     wasPlaying = deck.isPlaying();
     lastAngle = angleAt (e.position);
+    lastX = e.position.x;
     if (deck.isVinylMode())
         deck.setScratching (true);
 }
@@ -287,6 +341,12 @@ void JogWheel::mouseDrag (const juce::MouseEvent& e)
     if (delta > juce::MathConstants<float>::pi)  delta -= juce::MathConstants<float>::twoPi;
     if (delta < -juce::MathConstants<float>::pi) delta += juce::MathConstants<float>::twoPi;
     lastAngle = a;
+    if (video != nullptr)
+    {
+        // The picture: drag sideways, its whole width is one turn.
+        delta = (e.position.x - lastX) / (float) juce::jmax (1, getWidth()) * juce::MathConstants<float>::twoPi;
+        lastX = e.position.x;
+    }
 
     // One revolution = 1.8 s of audio, like a 33⅓ platter.
     const double seconds = (double) delta / juce::MathConstants<double>::twoPi * 1.8;
@@ -385,6 +445,18 @@ DeckView::DeckView (AudioEngine& e, int i)
     vinylBtn.setTooltip ("VINYL encendido: tocar el jog hace scratch. Apagado (modo CD): el jog solo empuja o busca");
     vinylBtn.onClick = [this] { deck.setVinylMode (! deck.isVinylMode()); };
     addAndMakeVisible (vinylBtn);
+    stemsBtn.setTextType (Type::micro, Weight::bold);
+    stemsBtn.setFitCaption (true);
+    stemsBtn.setTooltip ("STEMS encendido: los temas de este deck se separan en voz, batería, bajo y melodía al cargarlos. "
+                         "Apagalo para un enganchado o un tema que no necesita stems (no gasta procesador)"_u);
+    stemsBtn.onClick = [this]
+    {
+        const bool on = ! engine.deckStems[(size_t) index].load();
+        engine.setDeckStems (index, on);
+        if (on && ! engine.stemAuto.load() && deck.hasTrack()) ensureStems();
+        if (onStemSettings) onStemSettings();
+    };
+    addAndMakeVisible (stemsBtn);
     reverseBtn.setTooltip ("Reverse");
     reverseBtn.onClick = [this] { deck.setReverse (! deck.isReverse()); };
     brakeBtn.setTooltip ("Brake: frena como un tocadiscos al apagarlo");
@@ -463,7 +535,7 @@ DeckView::DeckView (AudioEngine& e, int i)
 
     // Pads -------------------------------------------------------------------
     const char* tabNames[] = { "HOT CUE", "ROLL", "LOOP", "SAVED LOOP", "BEAT JUMP", "CUE LOOP",
-                               "SLICER", "SLICER LOOP", "SAMPLER", "VEL. SAMPLER", "STEMS" };
+                               "SLICER", "SLICER LOOP", "SAMPLER", "VEL. SAMPLER", "STEMS", "VIDEO" };
     for (size_t i = 0; i < padPageOrder.size(); ++i)
     {
         const auto mode = padPageOrder[i];
@@ -493,6 +565,8 @@ DeckView::DeckView (AudioEngine& e, int i)
                       [safe] { if (safe != nullptr) safe->setPadMode (PadMode::jump); });
         menu.addItem ("Stems (voz, batería, bajo, melodía)"_u, true, padMode == PadMode::stems,
                       [safe] { if (safe != nullptr) safe->setPadMode (PadMode::stems); });
+        menu.addItem ("Video (clips, capa "_u + juce::String (videoLayer() + 1) + ")", videoMixer != nullptr, padMode == PadMode::video,
+                      [safe] { if (safe != nullptr) safe->setPadMode (PadMode::video); });
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&morePadPages));
     };
     addAndMakeVisible (morePadPages);
@@ -520,6 +594,15 @@ void DeckView::setShowJog (bool s)
     repaint();
 }
 
+void DeckView::setVideoMode (bool on)
+{
+    if (on == videoMode) return;
+    videoMode = on;
+    jog.setVideo (on ? videoMixer : nullptr);
+    resized();
+    repaint();
+}
+
 void DeckView::nextPadPage()
 {
     const auto current = std::find (padPageOrder.begin(), padPageOrder.end(), padMode);
@@ -535,7 +618,8 @@ void DeckView::setPadMode (PadMode m)
     padMode = m;
     for (int t = 0; t < numPadModes; ++t)
         if (auto& tab = padTabs[(size_t) t]) tab->setToggleState (t == (int) m, juce::dontSendNotification);
-    morePadPages.setToggleState (m == PadMode::loop || m == PadMode::jump || m == PadMode::stems, juce::dontSendNotification);
+    morePadPages.setToggleState (m == PadMode::loop || m == PadMode::jump || m == PadMode::stems || m == PadMode::video,
+                                   juce::dontSendNotification);
     updatePads();
     resized();
 }
@@ -584,7 +668,80 @@ void DeckView::padDown (int p, bool shift, float velocity)
         case PadMode::stems:
             stemPad (p, shift);
             break;
+        case PadMode::video:
+            videoPad (p, shift);
+            break;
     }
+}
+
+void DeckView::videoPad (int p, bool shift)
+{
+    if (videoMixer == nullptr) return;
+    const int layer = videoLayer();
+    if (shift) { videoMixer->stopLayer (layer); return; }             // SHIFT: stop the layer
+    if (videoMixer->clip (layer, p).empty()) { chooseClip (p); return; }
+    videoMixer->trigger (layer, p);
+}
+
+void DeckView::chooseClip (int p)
+{
+    if (videoMixer == nullptr) return;
+    clipChooser = std::make_unique<juce::FileChooser> ("Video o imagen para el pad"_u, juce::File(),
+                                                       "*." + VideoMixer::clipExtensions().joinIntoString (";*."));
+    clipChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<DeckView> (this), p] (const juce::FileChooser& fc)
+        {
+            if (safe != nullptr && safe->videoMixer != nullptr && fc.getResult().existsAsFile())
+                safe->videoMixer->loadClip (safe->videoLayer(), p, fc.getResult());
+        });
+}
+
+void DeckView::videoPadMenu (int p)
+{
+    if (videoMixer == nullptr) return;
+    auto* mx = videoMixer;
+    const int layer = videoLayer();
+    const auto& c = mx->clip (layer, p);
+    const auto safe = juce::Component::SafePointer<DeckView> (this);
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Video · capa "_u + juce::String (layer + 1) + " · pad " + juce::String (p + 1));
+    menu.addItem ("Cargar video o imagen..."_u, [safe, p] { if (safe != nullptr) safe->chooseClip (p); });
+    if (! c.empty())
+    {
+        const int pm = c.playMode, after = c.after, beats = c.beats;
+        auto set = [mx, layer, p] (int newMode, int newAfter, int newBeats) { mx->setClipOptions (layer, p, newMode, newAfter, newBeats); };
+        menu.addItem ("Detener la capa"_u, mx->playingPad (layer) >= 0, false, [mx, layer] { mx->stopLayer (layer); });
+        menu.addSeparator();
+        menu.addSectionHeader ("Reproducción"_u);
+        menu.addItem ("En bucle"_u, true, pm == VideoMixer::loop, [=] { set (VideoMixer::loop, after, beats); });
+        menu.addItem ("Una vez"_u, true, pm == VideoMixer::once, [=] { set (VideoMixer::once, after, beats); });
+        juce::PopupMenu autopilot;
+        const auto names = VideoMixer::afterNames();
+        for (int i = 0; i < names.size(); ++i)
+            autopilot.addItem (names[i], true, after == i, [=] { set (pm, i, beats); });
+        menu.addSubMenu ("Al terminar (autopiloto)"_u, autopilot);
+        juce::PopupMenu length;
+        length.addItem ("La del clip"_u, true, beats == 0, [=] { set (pm, after, 0); });
+        for (int b : { 1, 2, 4, 8, 16, 32, 64 })
+            length.addItem (juce::String (b) + (b == 1 ? " tiempo" : " tiempos") + " (sigue el BPM)", true, beats == b, [=] { set (pm, after, b); });
+        menu.addSubMenu ("Duración"_u, length);
+        menu.addItem ("Quitar del pad"_u, [mx, layer, p] { mx->clearClip (layer, p); });
+    }
+    menu.addSeparator();
+    menu.addSectionHeader ("Capa "_u + juce::String (layer + 1));
+    juce::PopupMenu blendMenu;
+    const auto blends = VideoMixer::blendNames();
+    for (int i = 0; i < blends.size(); ++i)
+        blendMenu.addItem (blends[i], true, mx->layerBlend[(size_t) layer].load() == i,
+                           [mx, layer, i] { mx->layerBlend[(size_t) layer] = i; if (mx->onClipsChanged) mx->onClipsChanged(); });
+    menu.addSubMenu ("Modo de fusión: "_u + blends[mx->layerBlend[(size_t) layer].load()], blendMenu);
+    juce::PopupMenu opacityMenu;
+    const int current = juce::roundToInt (mx->layerOpacity[(size_t) layer].load() * 100.0f);
+    for (int o : { 100, 75, 50, 25 })
+        opacityMenu.addItem (juce::String (o) + " %", true, current == o,
+                             [mx, layer, o] { mx->layerOpacity[(size_t) layer] = (float) o / 100.0f; if (mx->onClipsChanged) mx->onClipsChanged(); });
+    menu.addSubMenu ("Opacidad: "_u + juce::String (current) + " %", opacityMenu);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pads[(size_t) p].get()));
 }
 
 static const char* const stemNames[4] = { "VOZ", "BATERÍA", "BAJO", "MELODÍA" };
@@ -626,6 +783,7 @@ bool DeckView::ensureStems()
     }
     auto& sep = engine.stemSeparator();
     const auto mode = (StemMode) engine.stemMode.load();
+    engine.deckStems[(size_t) index] = true;            // a stems pad asks for them: this deck's STEMS goes on
     if (engine.separateStems (index))
         return true;
     if (sep.isInstalling())
@@ -651,7 +809,7 @@ bool DeckView::ensureStems()
                     if (error.isNotEmpty()) { safe->showMessage (error, true); return; }
                     safe->showMessage ("Modelo listo. Separando…"_u, false);
                     for (int d = 0; d < AudioEngine::numDecks; ++d)
-                        if (safe->engine.stemAuto.load() || d == safe->index)
+                        if ((safe->engine.stemAuto.load() && safe->engine.deckStems[(size_t) d].load()) || d == safe->index)
                             safe->engine.separateStems (d);
                 });
         }));
@@ -719,6 +877,11 @@ void DeckView::padRightClick (int p)
         stemsMenu (pads[(size_t) p].get());
         return;
     }
+    else if (padMode == PadMode::video)
+    {
+        videoPadMenu (p);
+        return;
+    }
     else if (padMode == PadMode::sampler || padMode == PadMode::velocitySampler)
     {
         auto safe = juce::Component::SafePointer<DeckView> (this);
@@ -743,6 +906,9 @@ int DeckView::padLed (int pad) const
     if (! juce::isPositiveAndBelow (pad, 8)) return 0;
     if (padMode == PadMode::sampler || padMode == PadMode::velocitySampler)
         return engine.sampler().playing (pad) ? 3 : engine.sampler().hasSample (pad) ? 2 : 0;
+    if (padMode == PadMode::video)
+        return videoMixer == nullptr || videoMixer->clip (videoLayer(), pad).empty() ? 0
+             : videoMixer->playingPad (videoLayer()) == pad ? 3 : 2;
 
     const auto track = deck.getTrack();
     if (track == nullptr) return 0;
@@ -800,6 +966,7 @@ juce::Colour DeckView::padColour (int pad, int level) const
         case PadMode::cueLoop:
         case PadMode::sampler:
         case PadMode::velocitySampler:
+        case PadMode::video:
             return Theme::hotCueColour (pad);
         case PadMode::savedLoop:
             return Theme::hotCueColour (pad).withMultipliedSaturation (0.6f);
@@ -822,8 +989,26 @@ void DeckView::updatePads()
         const auto colour = padColour (p, level);
         b.setPadColour (level == 0 ? std::nullopt
                                   : std::optional { level == 1 ? colour.withAlpha (0.4f) : colour });
+        b.setImage (padMode == PadMode::video && videoMixer != nullptr ? videoMixer->clip (videoLayer(), p).thumb : juce::Image());
         switch (padMode)
         {
+            case PadMode::video:
+            {
+                const auto& clip = videoMixer != nullptr ? videoMixer->clip (videoLayer(), p) : VideoMixer::Clip {};
+                juce::String tags;
+                if (clip.playMode == VideoMixer::once) tags << "1x ";
+                if (clip.after == VideoMixer::next) tags << ">> ";
+                else if (clip.after == VideoMixer::previous) tags << "<< ";
+                else if (clip.after == VideoMixer::random) tags << "? ";
+                if (clip.beats > 0) tags << clip.beats << "b";
+                const bool loading = videoMixer != nullptr && videoMixer->playingPad (videoLayer()) == p && videoMixer->layerLoading (videoLayer());
+                b.setButtonText (clip.empty() ? juce::String (p + 1) : clip.file.getFileNameWithoutExtension());
+                b.setSubText (clip.empty() ? juce::String ("VIDEO") : loading ? juce::String ("...") : tags.trim());
+                b.setEnabled (videoMixer != nullptr);
+                b.setTooltip (clip.empty() ? "Clic: cargar un video, GIF o imagen (también podés arrastrarlo al pad)"_u
+                                           : clip.file.getFileName() + " · clic: reproducir · Shift: detener la capa · clic derecho: opciones"_u);
+                break;
+            }
             case PadMode::sampler:
             case PadMode::velocitySampler:
             {
@@ -1001,6 +1186,15 @@ void DeckView::refresh()
     loopToggle.setToggleState (deck.isLoopActive(), juce::dontSendNotification);
     slip.setToggleState (deck.isSlip(), juce::dontSendNotification);
     vinylBtn.setToggleState (deck.isVinylMode(), juce::dontSendNotification);
+    {
+        // STEMS: lit while on; while separating, how far it got.
+        const bool on = engine.deckStems[(size_t) index].load();
+        stemsBtn.setToggleState (on, juce::dontSendNotification);
+        juce::String text ("STEMS");
+        if (const auto s = deck.getStems(); on && s != nullptr && ! s->isComplete() && ! s->hasFailed())
+            text << " " << juce::roundToInt (s->progress() * 100.0f) << "%";
+        if (text != shownStemsText) { shownStemsText = text; stemsBtn.setButtonText (text); }
+    }
     keyLock.setToggleState (deck.isKeyLock(), juce::dontSendNotification);
     keyLock.setEnabled (deck.hasTrack());
     reverseBtn.setToggleState (deck.isReverse(), juce::dontSendNotification);
@@ -1057,6 +1251,7 @@ void DeckView::zoomLocalWaveform (double factor)
 
 void DeckView::resized()
 {
+    const ControlLayout::Scope controlLayout (*this, "deck");
     auto r = getLocalBounds().reduced (Space::md, Space::sm);
     const int gap = Space::sm;
 
@@ -1158,6 +1353,8 @@ void DeckView::resized()
         // REV / BRAKE / CENSOR in the jog area's top-left corner (mirroring VINYL on the right),
         // wide enough for their full names.
         vinylBtn.setBounds (r.getRight() - 64, r.getY(), 64, Size::controlSm);
+        stemsBtn.setBounds (r.getRight() - 64, r.getY() + Size::controlSm + Space::xs, 64, Size::controlSm);
+        stemsBtn.setVisible (true);
         {
             auto perf = juce::Rectangle<int> (r.getX(), r.getY(), 64, 3 * Size::controlSm + 2 * Space::xs);
             for (auto* b : { &reverseBtn, &brakeBtn, &censorBtn })
@@ -1168,8 +1365,21 @@ void DeckView::resized()
             }
             vinylBtn.setVisible (true);
         }
-        const int d = juce::jmin (r.getWidth() - (r.getWidth() > r.getHeight() + 110 ? 0 : 60), r.getHeight());
-        jog.setBounds (juce::Rectangle<int> (d, d).withCentre (r.getCentre()));
+        if (videoMode)
+        {
+            // The deck's video instead of the platter: between the corner buttons at full height,
+            // or under them at full width, whichever gives the larger picture.
+            constexpr int sideCol = 68, bar = 7;
+            const int stackH = 3 * Size::controlSm + 3 * Space::xs;
+            const int wBetween = juce::jmin (r.getWidth() - 2 * sideCol, (r.getHeight() - bar) * 16 / 9);
+            const int wBelow = juce::jmin (r.getWidth(), (r.getHeight() - stackH - bar) * 16 / 9);
+            jog.setBounds (wBelow > wBetween ? r.withTrimmedTop (stackH) : r.reduced (sideCol, 0));
+        }
+        else
+        {
+            const int d = juce::jmin (r.getWidth() - (r.getWidth() > r.getHeight() + 110 ? 0 : 60), r.getHeight());
+            jog.setBounds (juce::Rectangle<int> (d, d).withCentre (r.getCentre()));
+        }
     }
     else
     {
@@ -1196,17 +1406,19 @@ void DeckView::resized()
         // Performance transport row above the main transport (only when it fits whole: on very short
         // screens these stay on the keyboard and the controller).
         const bool perfFits = r.getHeight() >= Size::controlSm;
-        for (auto* b : { &reverseBtn, &brakeBtn, &censorBtn, &vinylBtn }) b->setVisible (perfFits);
+        for (auto* b : { &reverseBtn, &brakeBtn, &censorBtn, &vinylBtn, &stemsBtn }) b->setVisible (perfFits);
         if (! perfFits) return layoutLoopAndPads (loopRow, padRowH);
         auto perf = r.removeFromBottom (Size::controlSm);
-        const int pw = (perf.getWidth() - 3 * Space::xs) / 4;
+        const int pw = (perf.getWidth() - 4 * Space::xs) / 5;
         reverseBtn.setBounds (perf.removeFromLeft (pw));
         perf.removeFromLeft (Space::xs);
         brakeBtn.setBounds (perf.removeFromLeft (pw));
         perf.removeFromLeft (Space::xs);
         censorBtn.setBounds (perf.removeFromLeft (pw));
         perf.removeFromLeft (Space::xs);
-        vinylBtn.setBounds (perf);
+        vinylBtn.setBounds (perf.removeFromLeft (pw));
+        perf.removeFromLeft (Space::xs);
+        stemsBtn.setBounds (perf);
     }
 
     layoutLoopAndPads (loopRow, padRowH);
@@ -1400,14 +1612,26 @@ void DeckView::paintOverChildren (juce::Graphics& g)
 bool DeckView::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (auto& f : files)
-        if (Library::isAudioFile (juce::File (f))) return true;
+        if (Library::isAudioFile (juce::File (f))
+            || (padMode == PadMode::video && VideoMixer::isClipFile (juce::File (f)))) return true;
     return false;
 }
 
-void DeckView::filesDropped (const juce::StringArray& files, int, int)
+void DeckView::filesDropped (const juce::StringArray& files, int x, int y)
 {
     dragOver = false;
     repaint();
+    // VIDEO page: dropped onto a pad, the clips go to that pad and the following ones.
+    if (padMode == PadMode::video && videoMixer != nullptr)
+        for (int p = 0; p < 8; ++p)
+            if (pads[(size_t) p]->getBounds().contains (x, y))
+            {
+                int slot = p;
+                for (const auto& f : files)
+                    if (slot < VideoMixer::numPads && VideoMixer::isClipFile (juce::File (f)))
+                        videoMixer->loadClip (videoLayer(), slot++, juce::File (f));
+                return;
+            }
     // Several files at once (or with other files mixed in): the first song goes to this deck.
     if (onLoadRequest)
         for (auto& f : files)

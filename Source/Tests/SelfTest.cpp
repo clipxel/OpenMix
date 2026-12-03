@@ -2,6 +2,7 @@
 #include "../Engine/AudioEngine.h"
 #include "../Engine/WindowsDecoder.h"
 #include "../Engine/FfmpegDecoder.h"
+#include "../Engine/VideoMixer.h"
 #include "../Control/Actions.h"
 #include "../Control/MidiEngine.h"
 #include "../Control/ControllerLibrary.h"
@@ -25,6 +26,7 @@
 #include "../Engine/ChannelStrip.h"
 #include "../Common/Strings.h"
 #include "../UI/Views/DeckView.h"
+#include "../UI/DockLayout.h"
 #include "../UI/Views/LibraryView.h"
 #include "../Library/DeviceMonitor.h"
 
@@ -982,6 +984,246 @@ int runStemsTest (const juce::File& audio, bool fast, const juce::File& outDir)
     return 0;
 }
 
+/** Diagnostic: what auto-gain does to every track of a folder: loudness, peak, the gain it applies
+    and how hard one deck alone (fader up, nothing else) drives the master limiter. */
+int runGainScan (const juce::File& folder, float targetLufs)
+{
+    AudioEngine engine;
+    juce::Array<juce::File> files;
+    for (const auto& e : juce::RangedDirectoryIterator (folder, true, "*", juce::File::findFiles))
+        if (engine.getFormatManager().findFormatForFileExtension (e.getFile().getFileExtension()) != nullptr)
+            files.add (e.getFile());
+    files.sort();
+    int squashed = 0, n = 0;
+    for (const auto& f : files)
+    {
+        if (n >= 80) break;
+        const auto t = decode (engine, f);
+        if (t == nullptr) continue;
+        ++n;
+        const double lufs = Analysis::integratedLoudness (t->audio, t->sampleRate);
+        const float peak = juce::jmax (t->audio.getMagnitude (0, 0, t->numSamples()), t->audio.getMagnitude (1, 0, t->numSamples()));
+        auto lt = std::make_shared<LoadedTrack>();
+        lt->loudnessLufs = lufs;
+        lt->truePeakDb = Analysis::truePeakDb (t->audio);
+        lt->samplePeakDb = juce::Decibels::gainToDecibels ((double) peak, -100.0);
+        engine.autoGainTargetLufs = targetLufs;
+        const float trimDb = engine.autoGainTrimFor (*lt);
+        const float g = juce::Decibels::decibelsToGain (trimDb);
+        MasterLimiter lim;
+        lim.prepare (t->sampleRate, block);
+        lim.ceilingDb = -0.5f;
+        std::vector<float> l (block), r (block);
+        double over1 = 0, total = 0, maxRed = 0;
+        for (int pos = 0; pos + block <= t->numSamples(); pos += block)
+        {
+            for (int j = 0; j < block; ++j) { l[(size_t) j] = t->audio.getSample (0, pos + j) * g; r[(size_t) j] = t->audio.getSample (1, pos + j) * g; }
+            lim.process (l.data(), r.data(), block);
+            const double red = std::abs (lim.drainReductionDb());
+            maxRed = juce::jmax (maxRed, red);
+            over1 += red > 1.0 ? 1 : 0;
+            total += 1;
+        }
+        const double pct = total > 0 ? 100.0 * over1 / total : 0.0;
+        if (pct > 5.0) ++squashed;
+        std::cout << juce::String (lufs, 1).paddedLeft (' ', 6) << " LUFS  pico " << juce::String (juce::Decibels::gainToDecibels (peak), 1).paddedLeft (' ', 5)
+                  << " dBFS  TP " << juce::String (lt->truePeakDb, 1).paddedLeft (' ', 4) << "  auto-gain " << juce::String (trimDb, 1).paddedLeft (' ', 5) << " dB  limitador >1 dB " << juce::String (pct, 0).paddedLeft (' ', 3)
+                  << " %  max " << juce::String (maxRed, 1).paddedLeft (' ', 4) << " dB  " << f.getFileName().substring (0, 50) << std::endl;
+    }
+    std::cout << n << " temas, " << squashed << " con el limitador actuando mas del 5 % del tiempo con un solo deck (objetivo "
+              << juce::String (targetLufs, 0) << " LUFS)" << std::endl;
+    return 0;
+}
+
+/** Diagnostic: how much each part of the deck path changes a real track (key lock, stem EQ, limiter). */
+int runQualityTest (const juce::File& audio)
+{
+    AudioEngine engine;
+    const auto t = decode (engine, audio);
+    if (t == nullptr) { std::cout << "No se pudo leer el audio" << std::endl; return 1; }
+    const double start = juce::jmin (60.0, t->lengthSeconds() * 0.3), secs = 20.0;
+
+    auto renderDeck = [&] (Deck& d, double s)
+    {
+        std::vector<float> L, R, l (block), r (block);
+        const int blocks = (int) std::ceil (s * sr / block);
+        for (int i = 0; i < blocks; ++i)
+        {
+            d.render (l.data(), r.data(), block);
+            L.insert (L.end(), l.begin(), l.end());
+            R.insert (R.end(), r.begin(), r.end());
+        }
+        std::vector<float> m (L.size());
+        for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (L[i] + R[i]);
+        return m;
+    };
+    auto prepared = [&] (Deck& d, bool lock, double pitch)
+    {
+        d.prepare (sr);
+        d.setTrack (t);
+        d.setKeyLock (lock);
+        d.setPitchRange (0.16);
+        d.setPitch (pitch);
+        d.seek (start);
+        d.setPlaying (true);
+    };
+    // Residual of y against x after the best delay and gain (dB below x).
+    auto residualDb = [] (const std::vector<float>& x, const std::vector<float>& y)
+    {
+        const size_t off = (size_t) sr, len = (size_t) (10.0 * sr);
+        int bestLag = 0; double best = -1e30;
+        for (int lag = 0; lag < 12000; lag += 1)
+        {
+            double c = 0.0;
+            for (size_t i = off; i < off + 48000; i += 4) c += (double) x[i] * y[i + (size_t) lag];
+            if (c > best) { best = c; bestLag = lag; }
+        }
+        double xy = 0, xx = 0;
+        for (size_t i = off; i < off + len; ++i) { xy += (double) x[i] * y[i + (size_t) bestLag]; xx += (double) x[i] * x[i]; }
+        const double g = xy / juce::jmax (1e-12, xx);
+        double e = 0;
+        for (size_t i = off; i < off + len; ++i) { const double d = y[i + (size_t) bestLag] - g * x[i]; e += d * d; }
+        return 10.0 * std::log10 (juce::jmax (1e-20, e / juce::jmax (1e-12, xx)));
+    };
+    // Long-term spectrum in octave bands (dB), to compare tone colour when timing differs.
+    auto bands = [] (const std::vector<float>& y)
+    {
+        constexpr int order = 13, N = 1 << order;
+        juce::dsp::FFT fft (order);
+        std::vector<float> buf ((size_t) N * 2);
+        std::vector<double> acc ((size_t) N / 2, 0.0);
+        for (size_t s = 0; s + N < y.size(); s += N / 2)
+        {
+            std::fill (buf.begin(), buf.end(), 0.0f);
+            for (int i = 0; i < N; ++i) buf[(size_t) i] = y[s + (size_t) i] * (float) (0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * i / N));
+            fft.performFrequencyOnlyForwardTransform (buf.data());
+            for (int k = 0; k < N / 2; ++k) acc[(size_t) k] += (double) buf[(size_t) k] * buf[(size_t) k];
+        }
+        std::vector<double> out;
+        for (double f0 = 31.25; f0 < 20000.0; f0 *= 2.0)
+        {
+            double e = 1e-20;
+            for (int k = (int) (f0 * N / sr); k < juce::jmin (N / 2, (int) (f0 * 2.0 * N / sr)); ++k) e += acc[(size_t) k];
+            out.push_back (10.0 * std::log10 (e));
+        }
+        return out;
+    };
+    auto bandDiff = [&] (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        const auto x = bands (a), y = bands (b);
+        juce::String s;
+        double f = 31.25;
+        for (size_t i = 0; i < x.size(); ++i, f *= 2.0)
+            s << (f >= 1000.0 ? juce::String (f / 1000.0, 0) + "k" : juce::String ((int) f)) << ":" << juce::String (y[i] - x[i], 1) << " ";
+        return s;
+    };
+
+    const double lufs = Analysis::integratedLoudness (t->audio, t->sampleRate);
+    std::cout << "Tema: " << audio.getFileName() << " (" << t->sampleRate << " Hz), desde " << start << " s" << std::endl;
+
+    Deck ref (0), kl (1);
+    prepared (ref, false, 0.0);
+    prepared (kl, true, 0.0);
+    const auto a = renderDeck (ref, secs), b = renderDeck (kl, secs);
+    std::cout << "Key lock al 0 %: diferencia con el tema " << juce::String (residualDb (a, b), 1) << " dB" << std::endl;
+    std::cout << "  bandas (dB): " << bandDiff (a, b) << std::endl;
+
+    for (double p : { 0.02, -0.04 })
+    {
+        Deck n (2), k (3);
+        prepared (n, false, p);
+        prepared (k, true, p);
+        const auto yn = renderDeck (n, secs), yk = renderDeck (k, secs);
+        std::cout << "Pitch " << p * 100.0 << " %, key lock vs. sin key lock, bandas (dB): " << bandDiff (yn, yk) << std::endl;
+    }
+
+    // Stem EQ against the frequency EQ, with the RÁPIDO separation (the model must be installed).
+    if (StemSeparator::runtimeAvailable() && engine.stemSeparator().modelInstalled (StemMode::fast))
+    {
+        auto st = engine.stemSeparator().separate (t, StemMode::fast, [start] { return start; });
+        while (! st->isComplete() && ! st->hasFailed()) juce::Thread::sleep (5);
+        if (! st->hasFailed())
+        {
+            Deck s0 (0);
+            prepared (s0, false, 0.0);
+            s0.setStems (st);
+            s0.setStemEq (true, 0.5f, 0.5f, 0.5f);
+            const auto c0 = renderDeck (s0, secs);
+            std::cout << "EQ de stems al centro: diferencia con el tema " << juce::String (residualDb (a, c0), 1) << " dB" << std::endl;
+            struct Case { const char* name; float lo, mi, hi; };
+            for (auto c : { Case { "GRAVES al 40 %", 0.4f, 0.5f, 0.5f }, Case { "GRAVES cortado", 0.0f, 0.5f, 0.5f },
+                            Case { "MEDIOS al 40 %", 0.5f, 0.4f, 0.5f }, Case { "AGUDOS al 40 %", 0.5f, 0.5f, 0.4f } })
+            {
+                Deck s (0);
+                prepared (s, false, 0.0);
+                s.setStems (st);
+                s.setStemEq (true, c.lo, c.mi, c.hi);
+                const auto y = renderDeck (s, secs);
+                std::cout << "EQ de stems, " << c.name << ", bandas (dB): " << bandDiff (a, y) << std::endl;
+                // The same knob on the frequency EQ.
+                ChannelStrip ch;
+                ch.prepare (sr, block);
+                ch.eqLow = c.lo; ch.eqMid = c.mi; ch.eqHigh = c.hi;
+                Deck f (1);
+                prepared (f, false, 0.0);
+                std::vector<float> z, l (block), r (block);
+                for (int i = 0; i < (int) std::ceil (secs * sr / block); ++i)
+                {
+                    f.render (l.data(), r.data(), block);
+                    ch.processPreFader (l.data(), r.data(), block, 120.0);
+                    for (int j = 0; j < block; ++j) z.push_back (0.5f * (l[(size_t) j] + r[(size_t) j]));
+                }
+                std::cout << "EQ normal,       " << c.name << ", bandas (dB): " << bandDiff (a, z) << std::endl;
+            }
+        }
+    }
+    else
+        std::cout << "Sin modelo RAPIDO instalado: no se mide el EQ de stems" << std::endl;
+
+    // Master limiter with two decks at full fader: the same track in phase (worst case, +6 dB) and
+    // two different parts of it (like two tracks, +3 dB), with and without the mix headroom (−3 dB).
+    struct Case { float target; bool sameSection; bool headroom; };
+    for (const Case cs : { Case { 0.0f, true, false }, Case { -14.0f, true, false },
+                           Case { -9.0f, true, false }, Case { -9.0f, true, true },
+                           Case { -9.0f, false, false }, Case { -9.0f, false, true },
+                           Case { -6.0f, false, true } })
+    {
+        const bool ag = cs.target < 0.0f;
+        const float trim = (ag ? juce::Decibels::decibelsToGain (juce::jlimit (-12.0f, 6.0f, cs.target - (float) lufs)) : 1.0f)
+                         * (cs.headroom ? 1.0f / std::sqrt (2.0f) : 1.0f);
+        MasterLimiter lim;
+        lim.prepare (sr, block);
+        lim.ceilingDb = -0.5f;
+        Deck d (0), d2 (1);
+        prepared (d, false, 0.0);
+        prepared (d2, false, 0.0);
+        if (! cs.sameSection) d2.seek (start * 0.5);
+        std::vector<float> l (block), r (block), l2 (block), r2 (block);
+        double over1 = 0, total = 0, maxRed = 0;
+        for (int i = 0; i < (int) std::ceil (secs * sr / block); ++i)
+        {
+            d.render (l.data(), r.data(), block);
+            d2.render (l2.data(), r2.data(), block);
+            for (int j = 0; j < block; ++j)
+            {
+                l[(size_t) j] = (l[(size_t) j] + l2[(size_t) j]) * trim;
+                r[(size_t) j] = (r[(size_t) j] + r2[(size_t) j]) * trim;
+            }
+            lim.process (l.data(), r.data(), block);
+            const double red = -lim.drainReductionDb();
+            maxRed = juce::jmax (maxRed, std::abs (red));
+            over1 += std::abs (red) > 1.0 ? 1 : 0;
+            total += 1;
+        }
+        std::cout << "Limitador, dos decks a fondo (" << (cs.sameSection ? "mismo tramo en fase" : "tramos distintos") << ")"
+                  << (ag ? " con auto-gain a " + juce::String (cs.target, 0) + " LUFS" : juce::String (" sin auto-gain"))
+                  << (cs.headroom ? " y margen al mezclar" : "")
+                  << ": reduce mas de 1 dB el " << juce::String (100.0 * over1 / total, 0) << " % del tiempo, maximo "
+                  << juce::String (maxRed, 1) << " dB" << std::endl;
+    }
+    return 0;
+}
+
 int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce::File& usbRoot)
 {
     Report rep;
@@ -1330,6 +1572,52 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             rep.check (stopped < before * 0.02 && after > before * 0.9, "VINYL BRAKE frena hasta parar en 1 beat y vuelve al apagar",
                        juce::String (stopped / before * 100.0, 1) + " % → "_u + juce::String (after / before * 100.0, 0) + " %");
         }
+    }
+
+    std::cout << "== Auto-gain sin aplastar" << std::endl;
+    {
+        // A quiet track already mastered to 0 dBFS is not lifted into the limiter; one with room is.
+        AudioEngine ae;
+        ae.autoGainTargetLufs = -9.0f;
+        LoadedTrack full;  full.loudnessLufs = -12.0; full.samplePeakDb = 0.0;  full.truePeakDb = 0.8;
+        LoadedTrack room;  room.loudnessLufs = -16.0; room.samplePeakDb = -6.0; room.truePeakDb = -5.8;
+        LoadedTrack loud;  loud.loudnessLufs = -6.5;  loud.samplePeakDb = 0.0;  loud.truePeakDb = 2.2;
+        const float a = ae.autoGainTrimFor (full), b = ae.autoGainTrimFor (room), c = ae.autoGainTrimFor (loud);
+        rep.check (std::abs (a + 0.5f) < 0.01f && std::abs (b - 5.5f) < 0.01f && std::abs (c + 2.5f) < 0.01f,
+                   "Auto-gain: sube un tema solo hasta donde le alcanza el margen, baja los fuertes al nivel",
+                   juce::String (a, 1) + " / " + juce::String (b, 1) + " / " + juce::String (c, 1) + " dB");
+    }
+
+    std::cout << "== Margen al mezclar" << std::endl;
+    {
+        // Two decks at full fader: the master sits at the power of one (−3 dB); one deck alone is untouched.
+        auto toneA = sineTrack (200.0, 48000.0, 10.0, 0.4f); toneA->setGrid ({ 120.0, 0.0 });
+        auto toneB = sineTrack (300.0, 48000.0, 10.0, 0.4f); toneB->setGrid ({ 120.0, 0.0 });
+        auto rms = [&] (bool headroom, bool both)
+        {
+            AudioEngine ae;
+            ae.prepareForTest (sr, block, 2);
+            ae.autoGain = false;
+            ae.limiter().enabled = false;
+            ae.mixHeadroom = headroom;
+            ae.deck (0).setTrack (toneA); ae.deck (1).setTrack (toneB);
+            ae.deck (0).setPlaying (true);
+            ae.deck (1).setPlaying (both);
+            std::array<std::vector<float>, 2> o; for (auto& v : o) v.assign (block, 0.0f);
+            float* outs[2] = { o[0].data(), o[1].data() };
+            double e = 0.0; int n = 0;
+            for (int b = 0; b < 200; ++b)
+            {
+                ae.audioDeviceIOCallbackWithContext (nullptr, 0, outs, 2, block, {});
+                if (b > 150) for (auto v : o[0]) { e += (double) v * v; ++n; }
+            }
+            return std::sqrt (e / n);
+        };
+        const double twoOff = rms (false, true), twoOn = rms (true, true), oneOff = rms (false, false), oneOn = rms (true, false);
+        const double dbTwo = juce::Decibels::gainToDecibels (twoOn / twoOff), dbOne = juce::Decibels::gainToDecibels (oneOn / oneOff);
+        rep.check (std::abs (dbTwo + 3.01) < 0.2 && std::abs (dbOne) < 0.01,
+                   "Margen al mezclar: dos decks a fondo bajan 3 dB, uno solo no cambia",
+                   juce::String (dbTwo, 2) + " dB / " + juce::String (dbOne, 3) + " dB");
     }
 
     std::cout << "== Salidas de audio" << std::endl;
@@ -2277,7 +2565,7 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             juce::String detail;
             bool ok = FfmpegDecoder::available();
             if (! ok) detail = "FFmpeg no está junto al programa";
-            for (auto* ext : { "wma", "opus", "wv", "tta", "ac3", "mka", "webm", "mp2", "ogg" })
+            for (auto* ext : { "wma", "opus", "wv", "tta", "ac3", "mka", "webm", "mp2", "ogg", "mpeg", "mpg", "ts", "avi", "mov" })
             {
                 if (! FfmpegDecoder::available()) break;
                 juce::AudioFormatManager fm;
@@ -2308,7 +2596,189 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             FfmpegDecoder::Tags tags;
             const bool tagged = FfmpegDecoder::readTags (data.getChildFile ("tone.wma"), tags) && tags.title == "Tono WMA" && tags.artist == "OpenMix";
             if (FfmpegDecoder::available() && ! tagged) detail << "etiquetas WMA: «" << tags.title << "» «" << tags.artist << "»";
-            rep.check (ok && tagged, "Formatos con FFmpeg: WMA, Opus, WavPack, TTA, AC3, MKA, WebM, MP2 y Ogg suenan bien, con sus etiquetas"_u, detail);
+            rep.check (ok && tagged, "Formatos con FFmpeg: WMA, Opus, WavPack, TTA, AC3, MKA, WebM, MP2, Ogg, MPEG, MPG, TS, AVI y MOV suenan bien, con sus etiquetas"_u, detail);
+        }
+
+        // Video: the picture follows the deck's position (forwards, backwards, jumps), pictures with
+        // transparency come premultiplied, and the clip layers blend like their modes say.
+        {
+            const auto data = juce::File (__FILE__).getSiblingFile ("data");
+            juce::String detail;
+            bool ok = VideoSource::available();
+            if (! ok) detail = "FFmpeg con video no está junto al programa";
+            if (ok)
+            {
+                // tone.mpg: 2 s at 25 frames per second; frame i is a grey of luma 30 + 4·i.
+                std::atomic<double> clock { 0.0 };
+                auto src = VideoSource::open (data.getChildFile ("tone.mpg"), [&clock] { return clock.load(); }, 320, 240);
+                ok = src != nullptr && src->width() == 160 && src->height() == 120;
+                double base = -1.0;
+                auto frameAt = [&] (int index)
+                {
+                    clock = 0.011 + (index + 0.5) / 25.0;          // the middle of that frame (the picture starts 11 ms after the sound)
+                    double est = -1.0;
+                    for (int i = 0; i < 400; ++i)
+                    {
+                        juce::Thread::sleep (5);
+                        const auto img = src->frame();
+                        if (! img.isValid()) continue;
+                        const double grey = img.getPixelAt (80, 60).getBrightness() * 255.0;
+                        if (base < 0.0) { base = grey; est = 0.0; break; }
+                        est = (grey - base) / (4.0 * 255.0 / 219.0);
+                        if (std::abs (est - index) <= 0.4) break;
+                    }
+                    const bool good = std::abs (est - index) <= 0.4;
+                    if (! good) detail << "cuadro " << index << ": se ve " << juce::String (est, 1) << "  ";
+                    return good;
+                };
+                if (src != nullptr)
+                    for (int index : { 0, 10, 25, 40, 10, 48, 2, 30 })   // forwards, backwards, jumps
+                        ok = frameAt (index) && ok;
+                if (src != nullptr && std::abs (src->duration() - 2.0) > 0.15) { ok = false; detail << "dura " << src->duration() << " s  "; }
+                src.reset();
+
+                // An MP3 or a song with only a cover picture has no video.
+                ok = ok && ! VideoSource::hasVideo (data.getChildFile ("tone.mp2")) && VideoSource::hasVideo (data.getChildFile ("tone.mpg"));
+
+                // PNG with transparency (overlays): premultiplied like every JUCE image.
+                const auto png = juce::File::createTempFile (".png");
+                {
+                    juce::Image half (juce::Image::ARGB, 8, 8, true);
+                    half.clear (half.getBounds(), juce::Colour (200, 40, 20).withAlpha ((juce::uint8) 128));
+                    juce::FileOutputStream out (png);
+                    juce::PNGImageFormat().writeImageToStream (half, out);
+                }
+                const auto thumb = VideoSource::thumbnail (png, 64, 64);
+                png.deleteFile();
+                const auto px = thumb.isValid() ? thumb.getPixelAt (4, 4) : juce::Colour();
+                const bool alphaOk = thumb.isValid() && std::abs ((int) px.getAlpha() - 128) <= 2 && std::abs ((int) px.getRed() - 200) <= 4;
+                if (! alphaOk) detail << "PNG: " << px.toDisplayString (true) << "  ";
+                ok = ok && alphaOk;
+            }
+
+            // Blend modes on one pixel: base grey 100, layer 200 (opaque) or transparent.
+            auto blendOne = [] (int mode, juce::Colour layer, float opacity)
+            {
+                juce::Image dst (juce::Image::ARGB, 4, 4, false), src (juce::Image::ARGB, 4, 4, true);
+                dst.clear (dst.getBounds(), juce::Colour (100, 100, 100));
+                src.clear (src.getBounds(), layer);
+                VideoMixer::blendForTest (dst, src, mode, opacity);
+                return (int) dst.getPixelAt (1, 1).getRed();
+            };
+            const juce::Colour grey200 (200, 200, 200), dark (10, 10, 10), clear = juce::Colours::transparentBlack;
+            struct Case { int mode; juce::Colour layer; float opacity; int expect; const char* name; };
+            const Case cases[] = {
+                { VideoMixer::normal,     grey200, 1.0f, 200, "normal" },     { VideoMixer::normal,   grey200, 0.5f, 150, "normal 50 %" },
+                { VideoMixer::normal,     clear,   1.0f, 100, "transparente" },
+                { VideoMixer::add,        grey200, 1.0f, 255, "sumar" },      { VideoMixer::screen,   grey200, 1.0f, 222, "pantalla" },
+                { VideoMixer::multiply,   grey200, 1.0f, 78,  "multiplicar" },{ VideoMixer::lighten,  grey200, 1.0f, 200, "aclarar" },
+                { VideoMixer::darken,     grey200, 1.0f, 100, "oscurecer" },  { VideoMixer::difference, grey200, 1.0f, 100, "diferencia" },
+                { VideoMixer::lumaKey,    dark,    1.0f, 100, "luma (negro)" },{ VideoMixer::lumaKey, grey200, 1.0f, 200, "luma (claro)" } };
+            for (const auto& c : cases)
+            {
+                const int got = blendOne (c.mode, c.layer, c.opacity);
+                if (std::abs (got - c.expect) > 3) { ok = false; detail << c.name << ": " << got << " (esperado " << c.expect << ")  "; }
+            }
+            rep.check (ok, "Video: la imagen sigue la posición del deck (también hacia atrás), PNG con transparencia y modos de fusión"_u, detail);
+        }
+
+        // Stems: RÁPIDO by default, and each deck's STEMS button switches its separation off and on.
+        {
+            AudioEngine se;
+            const bool fastDefault = se.stemMode.load() == (int) StemMode::fast;
+            se.setDeckStems (1, false);
+            const bool off = ! se.deckStems[1].load() && se.deck (1).getStems() == nullptr && se.deckStems[0].load();
+            se.setDeckStems (1, true);
+            rep.check (fastDefault && off && se.deckStems[1].load(),
+                       "Stems: modo RÁPIDO por defecto y botón STEMS por deck (apagado no separa ese deck)"_u);
+        }
+
+        // Panels: every built-in view holds every panel; layout fills the area without overlaps and keeps
+        // minimums; moving a panel keeps all of them; a handle drag resizes; JSON round trip.
+        {
+            DockLayout::Host host;
+            host.visible = [] (PanelId) { return true; };
+            host.minimum = [] (PanelId p) { return p == PanelId::deckLeft || p == PanelId::deckRight ? juce::Point<int> { 300, 400 } : juce::Point<int> { 200, 60 }; };
+            host.natural = [] (PanelId p, bool w) { return p == PanelId::mixer && w ? 380 : p == PanelId::waveforms && ! w ? 135 : 0; };
+            auto complete = [] (const DockNode& n) { for (int p = 0; p < (int) PanelId::count; ++p) if (! n.contains ((PanelId) p)) return false; return true; };
+            bool ok = true;
+            for (int v = 0; v < (int) viewLayoutNames.size(); ++v)
+            {
+                auto tree = DockLayout::preset ((ViewLayout) v);
+                ok = ok && complete (tree);
+                std::vector<DockLayout::Placed> placed; std::vector<DockLayout::Handle> handles;
+                const juce::Rectangle<int> area (0, 0, 1440, 860);
+                DockLayout::layout (tree, area, host, placed, handles);
+                ok = ok && placed.size() == (size_t) PanelId::count;
+                for (size_t i = 0; i < placed.size(); ++i)
+                {
+                    ok = ok && area.contains (placed[i].bounds);
+                    for (size_t j = i + 1; j < placed.size(); ++j) ok = ok && ! placed[i].bounds.intersects (placed[j].bounds);
+                }
+            }
+            auto tree = DockLayout::preset (ViewLayout::openMix);
+            const bool moved = DockLayout::move (tree, PanelId::library, PanelId::deckLeft, DockLayout::Zone::left) && complete (tree);
+            std::vector<DockLayout::Placed> placed; std::vector<DockLayout::Handle> handles;
+            DockLayout::layout (tree, { 0, 0, 1440, 860 }, host, placed, handles);
+            juce::Rectangle<int> lib, deck;
+            for (auto& p : placed) { if (p.panel == PanelId::library) lib = p.bounds; if (p.panel == PanelId::deckLeft) deck = p.bounds; }
+            const bool leftOf = lib.getRight() <= deck.getX() && deck.getHeight() >= 400;
+            // Drag the first vertical handle 40 px: the panel on its left grows by 40.
+            bool dragged = false;
+            for (auto& h : handles)
+                if (h.vertical)
+                {
+                    const int before = lib.getWidth();
+                    DockLayout::drag (h, 40, host);
+                    DockLayout::layout (tree, { 0, 0, 1440, 860 }, host, placed, handles);
+                    for (auto& p : placed) if (p.panel == PanelId::library) dragged = std::abs (p.bounds.getWidth() - (before + 40)) <= 1;
+                    break;
+                }
+            const auto back = DockNode::fromVar (juce::JSON::parse (juce::JSON::toString (tree.toVar())));
+            rep.check (ok && moved && leftOf && dragged && complete (back),
+                       "Paneles: las 5 vistas acomodan todo sin superponer, mover un panel y arrastrar un borde funcionan y se guardan"_u);
+        }
+
+        // EQ kill: a double-click on HI/MID/LOW kills the band; another brings it back to the centre.
+        {
+            std::atomic<float> band { 0.62f };
+            Knob k ("", false);
+            k.setRange (0.0, 1.0);
+            k.setDefault (0.5);
+            k.setKillOnDoubleClick (true);
+            k.bind ({ [&band] { return (double) band.load(); }, [&band] (double v) { band = (float) v; } });
+            k.syncFromEngine();
+            k.toggleKill();
+            const bool killed = band.load() == 0.0f;
+            k.toggleKill();
+            rep.check (killed && std::abs (band.load() - 0.5f) < 1e-6f,
+                       "EQ: doble clic corta la banda y otro doble clic la vuelve al centro"_u);
+        }
+
+        // VIDEO crossfader: AUDIO moves only the sound, VIDEO only the picture, LINK both.
+        {
+            AudioEngine xe;
+            using T = AudioEngine::XfTarget;
+            xe.crossfader = 0.0f; xe.videoCrossfader = 0.0f;
+            xe.crossfaderTarget = (int) T::video;
+            xe.moveCrossfader (1.0f);
+            const bool videoOnly = xe.crossfader.load() == 0.0f && xe.videoCrossfader.load() == 1.0f && xe.crossfaderHandle() == 1.0f;
+            xe.crossfaderTarget = (int) T::audio;
+            xe.moveCrossfader (-1.0f);
+            const bool audioOnly = xe.crossfader.load() == -1.0f && xe.videoCrossfader.load() == 1.0f && xe.crossfaderHandle() == -1.0f;
+            xe.crossfaderTarget = (int) T::link;
+            xe.moveCrossfader (0.5f);
+            const bool both = xe.crossfader.load() == 0.5f && xe.videoCrossfader.load() == 0.5f;
+            // LINK follows the crossfader position itself, even with both channels on THRU.
+            VideoMixer vm (xe);
+            xe.channel (0).xfAssign = 1; xe.channel (1).xfAssign = 1;
+            xe.crossfader = 1.0f;
+            const bool linkedPicture = std::abs (vm.layers().mix - 1.0f) < 1e-6f;
+            xe.crossfaderTarget = (int) T::audio;
+            xe.videoCrossfader = 0.0f;
+            const bool audioKeepsPicture = std::abs (vm.layers().mix - 0.5f) < 1e-6f;
+            rep.check (videoOnly && audioOnly && both && linkedPicture && audioKeepsPicture,
+                       "Video: crossfader en VIDEO mueve solo la imagen (el audio queda en el medio), en AUDIO solo el sonido y en LINK los dos (también con canales en THRU)"_u);
         }
 
         // Stems: the separation arithmetic with stand-in networks (no model needed).
@@ -2600,7 +3070,11 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
         const bool inPlaylist = paths.size() == 2 && paths.contains (s1.getFullPathName()) && paths.contains (s2.getFullPathName());
         const bool inCollection = lib.find (s1.getFullPathName()) != nullptr && lib.find (s2.getFullPathName()) != nullptr
                                   && lib.find (txt.getFullPathName()) == nullptr;
+        // A search typed, then another folder chosen (on screen or with the knob): the search is gone there.
+        view.typeSearch ("zzz-nada");
+        const bool filtered = view.visibleTracks().empty();
         view.selectSource ({ LibraryView::Source::Kind::collection });
+        const bool searchCleared = filtered && view.searchText().isEmpty() && ! view.visibleTracks().empty();
         view.filesDropped ({ dir.getFullPathName() }, 0, 0);
         const bool watched = lib.folders().contains (dir);
         DeckView deckView (engine, 0);
@@ -2608,8 +3082,8 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
         deckView.onLoadRequest = [&loaded] (const juce::File& f) { loaded = f; };
         const bool deckWants = deckView.isInterestedInFileDrag ({ txt.getFullPathName(), s2.getFullPathName(), s1.getFullPathName() });
         deckView.filesDropped ({ txt.getFullPathName(), s2.getFullPathName(), s1.getFullPathName() }, 0, 0);
-        rep.check (wants && inPlaylist && inCollection && watched && deckWants && loaded == s2,
-                   "Arrastrar desde el explorador: temas y carpetas a la colección y a la playlist; varios archivos a un deck"_u,
+        rep.check (wants && inPlaylist && inCollection && watched && deckWants && loaded == s2 && searchCleared,
+                   "Arrastrar desde el explorador: temas y carpetas a la colección y a la playlist; varios archivos a un deck; la búsqueda se borra al cambiar de carpeta"_u,
                    juce::String ((int) wants) + juce::String ((int) inPlaylist) + juce::String ((int) inCollection) + juce::String ((int) watched)
                        + juce::String ((int) deckWants) + " " + loaded.getFileName());
         lib.removeFolder (dir);

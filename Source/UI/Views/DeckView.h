@@ -3,6 +3,7 @@
 
 #include "WaveformViews.h"
 #include "../../Engine/AudioEngine.h"
+#include "../../Engine/VideoMixer.h"
 
 namespace om
 {
@@ -14,6 +15,8 @@ class JogWheel : public juce::Component
 public:
     explicit JogWheel (Deck&);
     void refresh();
+    /** VIDEO on: the platter becomes the deck's picture (dragging it still scratches). */
+    void setVideo (const VideoMixer* v)            { if (v != video) { video = v; repaint(); } }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -21,7 +24,10 @@ public:
 
 private:
     float angleAt (juce::Point<float>) const;
+    void paintVideo (juce::Graphics&);
     Deck& deck;
+    const VideoMixer* video = nullptr;
+    float lastX = 0.0f;
     float lastAngle = 0.0f;
     bool dragging = false, wasPlaying = false;
     double lastPos = -1.0;
@@ -62,6 +68,10 @@ public:
     DeckView (AudioEngine&, int deckIndex);
 
     void setShowJog (bool);
+    /** The VIDEO pad page plays clips of this mixer (layer 1 on decks 1 / 3, layer 2 on decks 2 / 4). */
+    void setVideoMixer (VideoMixer& m)             { videoMixer = &m; }
+    /** VIDEO on: the jog shows the deck's video. */
+    void setVideoMode (bool);
     bool isShowingJog() const noexcept { return showJog; }
     void setDense (bool d)             { dense = d; resized(); }
 
@@ -100,8 +110,8 @@ public:
     void itemDragExit (const SourceDetails&) override                  { dragOver = false; repaint(); }
 
 private:
-    enum class PadMode { hotCue = 0, roll, loop, savedLoop, jump, cueLoop, slicer, slicerLoop, sampler, velocitySampler, stems };
-    static constexpr int numPadModes = 11;
+    enum class PadMode { hotCue = 0, roll, loop, savedLoop, jump, cueLoop, slicer, slicerLoop, sampler, velocitySampler, stems, video };
+    static constexpr int numPadModes = 12;
     static constexpr std::array padPageOrder { PadMode::hotCue, PadMode::roll, PadMode::slicer, PadMode::sampler,
                                                PadMode::cueLoop, PadMode::savedLoop, PadMode::slicerLoop, PadMode::velocitySampler };
     static constexpr int padPageRowHeight = 18;
@@ -120,6 +130,13 @@ private:
     bool ensureStems();
     void stemsMenu (juce::Component* target);
     void stemPad (int pad, bool shift);
+    int videoLayer() const noexcept                { return index % 2; }
+    void videoPad (int pad, bool shift);
+    void videoPadMenu (int pad);
+    void chooseClip (int pad);
+    VideoMixer* videoMixer = nullptr;
+    bool videoMode = false;
+    std::unique_ptr<juce::FileChooser> clipChooser;
 
     AudioEngine& engine;
     Deck& deck;
@@ -137,6 +154,8 @@ private:
     Button quantize { "Q" }, keyLock { {}, Icon::lock }, slip { "SLIP" };
     Button reverseBtn { "REV" }, brakeBtn { "BRAKE" }, censorBtn { "CENSOR" };
     Button vinylBtn { "VINYL" };
+    Button stemsBtn { "STEMS" };                   // separate this deck's songs into stems (on) or not
+    juce::String shownStemsText;
     Button gridBtn { "GRID" };
     void openGridEditor();
 

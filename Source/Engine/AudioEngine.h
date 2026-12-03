@@ -87,6 +87,22 @@ public:
     // Mixer-wide parameters
     std::atomic<float> masterDb { 0.0f };         // −40 (mute) … +6
     std::atomic<float> crossfader { 0.0f };       // −1 … +1
+    /** VIDEO: what the crossfader (on screen or on the controller) moves. Audio only, both (link),
+        or the video only, leaving the sound where it is. Without VIDEO it is always the audio. */
+    enum class XfTarget { audio = 0, link = 1, video = 2 };
+    std::atomic<int>   crossfaderTarget { (int) XfTarget::audio };
+    std::atomic<float> videoCrossfader { 0.0f };  // −1 … +1: the video mix when it is not linked
+    float crossfaderHandle() const noexcept
+    {
+        return crossfaderTarget.load() == (int) XfTarget::video ? videoCrossfader.load() : crossfader.load();
+    }
+    void moveCrossfader (float v) noexcept
+    {
+        v = juce::jlimit (-1.0f, 1.0f, v);
+        const int t = crossfaderTarget.load();
+        if (t != (int) XfTarget::video) { autoXfPerSecond = 0.0f; crossfader = v; }
+        if (t != (int) XfTarget::audio) videoCrossfader = v;
+    }
     /** Moves the crossfader to `target` over `seconds` (MIX NOW); a manual move is simply overridden. */
     void startAutoCrossfade (float target, double seconds)
     {
@@ -100,7 +116,12 @@ public:
     std::atomic<float> phonesDb { 0.0f };
     std::atomic<bool>  autoGain { true };
     std::atomic<int>   masterDeck { -1 };         // −1: automatic (first deck synced leads)         // set channel trim from track loudness on load
-    std::atomic<float> autoGainTargetLufs { -14.0f };   // leaves headroom for effects before the limiter
+    /** Keeps the master at the level of one deck while several play at full fader (−3 dB for two),
+        so a blend does not drive the limiter. */
+    std::atomic<bool> mixHeadroom { true };
+    float mixHeadroomDb() const noexcept          { return juce::Decibels::gainToDecibels (headroomGain); }
+    std::atomic<float> autoGainTargetLufs { -9.0f };    // like rekordbox; −14 leaves more room before the limiter
+    void setAutoGainTarget (float lufs)           { autoGainTargetLufs = lufs; setAutoGain (autoGain.load()); }
 
     MasterLimiter& limiter() noexcept { return masterLimiter; }
     /** Trim (dB) auto-gain would apply to a track, or 0 when loudness is unknown. */
@@ -119,14 +140,18 @@ public:
 
     // Stems: separated in the background, the part playing first. Settings are read from any thread.
     StemSeparator& stemSeparator() noexcept       { return separator; }
-    std::atomic<int>  stemMode { (int) StemMode::quality };
+    std::atomic<int>  stemMode { (int) StemMode::fast };   // RÁPIDO by default: works on any computer
     std::atomic<bool> stemAuto { true };          // separate every track as it loads (once the model is there)
+    /** STEMS button of each deck: off, that deck never separates (a long DJ mix, say) until it is on again
+        or a stems pad is used. Off also stops a separation under way. */
+    std::array<std::atomic<bool>, numDecks> deckStems { { true, true, true, true } };
+    void setDeckStems (int deck, bool on);
     std::atomic<bool> stemEq { false };           // EQ knobs on the stems (LOW kick + bass, MID voice ↔ instrumental, HIGH hi-hats)
-    void setStemEq (bool on)                      { stemEq = on; if (on) for (int d = 0; d < numDecks; ++d) separateStems (d); }
+    void setStemEq (bool on)                      { stemEq = on; if (on) for (int d = 0; d < numDecks; ++d) if (deckStems[(size_t) d].load()) separateStems (d); }
     /** Starts (or keeps) the stems of the deck's track in the current mode. False when the model is missing. */
     bool separateStems (int deck);
     void setStemMode (StemMode);
-    void setStemAuto (bool on)                    { stemAuto = on; if (on) for (int d = 0; d < numDecks; ++d) separateStems (d); }
+    void setStemAuto (bool on)                    { stemAuto = on; if (on) for (int d = 0; d < numDecks; ++d) if (deckStems[(size_t) d].load()) separateStems (d); }
 
     static float masterDbToGain (float db) noexcept { return db <= -39.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
 
@@ -228,6 +253,7 @@ private:
     juce::String statusDetail, lastError;
     bool everHadDevice = false;
     juce::SmoothedValue<float> masterGain;
+    float headroomGain = 1.0f;
     std::array<float, numDecks> lastFaderGain {}, lastXfGain {};
     std::array<bool, numDecks> wasAudible {};
     std::array<juce::int64, numDecks> playingSince {};

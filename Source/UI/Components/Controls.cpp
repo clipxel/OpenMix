@@ -131,6 +131,27 @@ void Button::paintButton (juce::Graphics& g, bool over, bool down)
         g.drawRoundedRectangle (faceBounds.reduced (0.5f), radius, Stroke::control);
     }
 
+    if (image.isValid() && enabled)
+    {
+        {
+            juce::Graphics::ScopedSaveState state (g);
+            juce::Path shape;
+            shape.addRoundedRectangle (faceBounds, radius);
+            g.reduceClipRegion (shape);
+            g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+            g.drawImage (image, juce::RectanglePlacement (juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination)
+                                    .appliedTo (image.getBounds().toFloat(), faceBounds));
+            g.setColour (juce::Colours::black.withAlpha (over ? 0.25f : 0.4f));
+            g.fillRect (faceBounds);
+        }
+        if (padColour.has_value())
+        {
+            g.setColour (*padColour);
+            g.drawRoundedRectangle (faceBounds.reduced (1.0f), radius, 2.0f);
+        }
+        content = juce::Colours::white;
+    }
+
     // Keep a readable icon when the caption will not fit next to it.
     auto content_r = faceBounds.reduced (4.0f, 2.0f);
 
@@ -208,6 +229,18 @@ Knob::Knob (const juce::String& l, bool bp)
     setMouseDragSensitivity (180);
     setVelocityBasedMode (false);
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+}
+
+void Knob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! killOnDoubleClick || ! isEnabled()) { BoundSlider::mouseDoubleClick (e); return; }
+    toggleKill();
+}
+
+void Knob::toggleKill()
+{
+    const bool killed = getValue() <= getMinimum() + 1.0e-4;
+    setValue (killed ? getDoubleClickReturnValue() : getMinimum(), juce::sendNotificationSync);
 }
 
 void Knob::mouseDown (const juce::MouseEvent& e)

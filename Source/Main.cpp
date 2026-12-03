@@ -59,7 +59,7 @@ public:
     {
         // Headless tools may run next to the open app; the app itself stays single-instance.
         const auto cl = getCommandLineParameters();
-        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
+        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--quality-test") || cl.contains ("--gain-scan") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -350,6 +350,23 @@ public:
             return;
         }
 
+        if (commandLine.contains ("--gain-scan"))
+        {
+            const auto args = getCommandLineParameterArray();
+            const int at = args.indexOf ("--gain-scan");
+            const float target = args.size() > at + 2 ? args[at + 2].getFloatValue() : -9.0f;
+            setApplicationReturnValue (om::runGainScan (juce::File (args[at + 1].unquoted()), target));
+            quit();
+            return;
+        }
+        if (commandLine.contains ("--quality-test"))
+        {
+            auto args = juce::StringArray::fromTokens (commandLine, true);
+            setApplicationReturnValue (om::runQualityTest (juce::File (args[args.indexOf ("--quality-test") + 1].unquoted())));
+            quit();
+            return;
+        }
+
         if (commandLine.contains ("--stems-test"))
         {
             auto args = juce::StringArray::fromTokens (commandLine, true);
@@ -396,11 +413,20 @@ public:
 
     void systemRequestedQuit() override
     {
-        // Now and then, a "¿qué te pareció?" card first (never blocks: any choice closes the app).
+        // Ask first (a stray click on the red button must not end a set), then, now and then, a
+        // "¿qué te pareció?" card (never blocks: any choice closes the app).
         if (mainWindow != nullptr)
             if (auto* host = dynamic_cast<ScaledHost*> (mainWindow->getContentComponent()))
-                if (host->main().offerFeedbackBeforeQuit ([this] { quit(); }))
-                    return;
+            {
+                juce::Component::SafePointer<ScaledHost> safe (host);
+                host->main().confirmQuit ([safe]
+                {
+                    if (safe != nullptr && safe->main().offerFeedbackBeforeQuit ([] { quit(); }))
+                        return;
+                    quit();
+                });
+                return;
+            }
         quit();
     }
 
@@ -480,6 +506,18 @@ private:
             snapshotComponent->setViewForSnapshot (layout.getIntValue());
         if (auto fm = arg ("--fx-mode"); fm.isNotEmpty())
             snapshotComponent->setFxModeForSnapshot (fm.getIntValue());
+        if (auto mv = arg ("--move-panel"); mv.isNotEmpty())          // what:target:zone (PanelId, Zone)
+        {
+            auto parts = juce::StringArray::fromTokens (mv, ":", "");
+            if (parts.size() == 3) snapshotComponent->movePanelForSnapshot (parts[0].getIntValue(), parts[1].getIntValue(), parts[2].getIntValue());
+        }
+        for (int i = 0; i < args.size(); ++i)                         // kind:id:x:y:w:h:hidden (fractions)
+            if (args[i] == "--move-control") snapshotComponent->moveControlForSnapshot (args[i + 1].unquoted());
+        if (args.contains ("--edit-panels")) snapshotComponent->editPanelsForSnapshot();
+        if (args.contains ("--edit-controls")) snapshotComponent->editControlsForSnapshot();
+        const bool videoShot = args.contains ("--video");
+        if (videoShot)
+            snapshotComponent->showVideoForSnapshot (juce::StringArray::fromTokens (arg ("--clips"), "|", ""));
         if (auto pg = arg ("--pads"); pg.isNotEmpty())
             snapshotComponent->showPadPageForSnapshot (pg.getIntValue());
         if (auto st = arg ("--settings"); st.isNotEmpty())
@@ -492,8 +530,26 @@ private:
                 snapshotComponent->openMapAssistantForSnapshot (juce::StringArray::fromTokens (arg ("--say"), "|", ""));
         }
         snapshotComponent->prepareSnapshot (juce::File (arg ("--load-a")), juce::File (arg ("--load-b")),
-                                            [this, out, w, h, automixShot = args.contains ("--automix"), gridShot = args.contains ("--grid-editor"), feedbackShot = args.contains ("--feedback")]
+                                            [this, out, w, h, automixShot = args.contains ("--automix"), gridShot = args.contains ("--grid-editor"), feedbackShot = args.contains ("--feedback"),
+                                             videoShot, trig = arg ("--trigger")]
         {
+            if (videoShot)
+            {
+                // Pictures open and decode in the background: give them a moment, then take the shot.
+                if (trig.isNotEmpty()) snapshotHost->main().triggerClipForSnapshot (trig.upToFirstOccurrenceOf (":", false, false).getIntValue(),
+                                                                                    trig.fromFirstOccurrenceOf (":", false, false).getIntValue());
+                juce::Timer::callAfterDelay (2500, [this, out, w, h]
+                {
+                    auto img = snapshotHost->createComponentSnapshot ({ 0, 0, w, h }, true, 2.0f);
+                    out.deleteFile();
+                    juce::FileOutputStream stream (out);
+                    juce::PNGImageFormat().writeImageToStream (img, stream);
+                    stream.flush();
+                    snapshotHost = nullptr;
+                    quit();
+                });
+                return;
+            }
             if (feedbackShot)
                 snapshotHost->main().showFeedbackForSnapshot (true);
             if (automixShot)

@@ -1,4 +1,5 @@
 #include "FxPanel.h"
+#include "../ControlLayout.h"
 
 namespace om
 {
@@ -128,6 +129,7 @@ void FxPanel::refresh()
 
 void FxPanel::resized()
 {
+    const ControlLayout::Scope controlLayout (*this, "fx");
     auto r = getLocalBounds().reduced (Space::md, Space::xs);
     const int separation = presentation == ViewLayout::openMix ? Space::xl : mixerGap;
     const int half = juce::jmax (0, (r.getWidth() - separation) / 2);
@@ -175,7 +177,7 @@ void FxPanel::resized()
         }
 
         if (presentation == ViewLayout::openMix)
-            area.removeFromLeft (44);
+            area.removeFromLeft (40 + Space::xs);
         const int gap = presentation == ViewLayout::openMix ? Space::md : Space::xs;
         const int width = juce::jmax (0, (area.getWidth() - 2 * gap) / 3);
         for (int index = 0; index < AudioEngine::numDeckFx; ++index)
@@ -187,9 +189,14 @@ void FxPanel::resized()
 
             if (presentation == ViewLayout::openMix)
             {
-                auto left = cell.removeFromLeft (juce::jmin (92, cell.getWidth() / 2));
-                slot.type.setBounds (left.removeFromTop (left.getHeight() / 2).reduced (0, 2));
-                slot.on.setBounds (left.reduced (0, 2).withWidth (juce::jmin (left.getWidth(), 44)));
+                // A card per effect: selector over ON (same width, same height), the two knobs beside.
+                cell.reduce (Space::sm, Space::xs);
+                auto left = cell.removeFromLeft (juce::jlimit (56, 96, cell.getWidth() * 2 / 5));
+                cell.removeFromLeft (Space::xs);
+                const int bh = juce::jmin (Size::controlSm, (left.getHeight() - Space::xs) / 2);
+                auto column = left.withSizeKeepingCentre (left.getWidth(), 2 * bh + Space::xs);
+                slot.type.setBounds (column.removeFromTop (bh));
+                slot.on.setBounds (column.removeFromBottom (bh));
             }
             else
             {
@@ -218,18 +225,37 @@ void FxPanel::paint (juce::Graphics& g)
     g.fillAll (colour (Col::bgRaised));
     g.setColour (colour (Col::line));
     g.fillRect (getLocalBounds().removeFromBottom (1));
-    g.fillRect (getWidth() / 2, Space::sm, 1, getHeight() - Space::sm * 2);
+    g.fillRect (getWidth() / 2, Space::md, 1, getHeight() - Space::md * 2);
 
     for (int side = 0; side < 2; ++side)
     {
         const int d = engine.visibleDeck (side);
-        auto label = deckAreas[(size_t) side].withWidth (40).toFloat();
         bool any = false;
         for (int i = 0; i < AudioEngine::numDeckFx; ++i) any = any || engine.deckFx (d, i).enabled.load();
-        Icons::draw (g, Icon::fx, label.removeFromTop (label.getHeight() * 0.55f).withSizeKeepingCentre (16, 16).translated (0, 4),
-                     any ? Theme::get().deckColour (d) : colour (Col::textTertiary));
-        Text::caption (g, "FX " + juce::String (d + 1), label, any ? Theme::get().deckColour (d) : colour (Col::textTertiary),
-                       juce::Justification::centredTop);
+        const auto accent = Theme::get().deckColour (d);
+
+        // Deck tag, centred on the row: a dot (lit while any effect runs) over "FX n".
+        auto label = deckAreas[(size_t) side].withWidth (40).toFloat();
+        auto tag = label.withSizeKeepingCentre (label.getWidth(), 26.0f);
+        auto dot = tag.removeFromTop (8.0f).withSizeKeepingCentre (6.0f, 6.0f);
+        g.setColour (any ? accent : colour (Col::line));
+        g.fillEllipse (dot);
+        tag.removeFromTop (4.0f);
+        Text::draw (g, "FX " + juce::String (d + 1), tag, font (Type::caption, Weight::bold),
+                    any ? accent : colour (Col::textTertiary), juce::Justification::centred);
+
+        // One card per effect; a running effect gets a thin deck-coloured edge.
+        for (int i = 0; i < AudioEngine::numDeckFx; ++i)
+        {
+            const auto& slot = *slots[(size_t) (d * AudioEngine::numDeckFx + i)];
+            if (slot.area.isEmpty()) continue;
+            const auto card = slot.area.toFloat().reduced (0.5f, 1.5f);
+            g.setColour (colour (Col::bgPanel));
+            g.fillRoundedRectangle (card, Radius::lg);
+            const bool on = engine.deckFx (d, i).enabled.load();
+            g.setColour (on ? accent.withAlpha (0.55f) : colour (Col::line));
+            g.drawRoundedRectangle (card, Radius::lg, 1.0f);
+        }
     }
 }
 

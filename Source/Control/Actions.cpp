@@ -461,7 +461,8 @@ void Actions::build()
                                           std::tuple { "pad_mode_fx", "Modo de pads: FX", -1, "FX: pads 1-3 = efectos del deck · 4 reverse · 5 censor · 6 brake · 7 backspin" },
                                           std::tuple { "pad_mode_sampler", "Modo de pads: SAMPLER", 8, "" },
                                           std::tuple { "pad_mode_velocity_sampler", "Modo de pads: VELOCITY SAMPLER", 9, "" },
-                                          std::tuple { "pad_mode_stems", "Modo de pads: STEMS", 10, "" } })
+                                          std::tuple { "pad_mode_stems", "Modo de pads: STEMS", 10, "" },
+                                          std::tuple { "pad_mode_video", "Modo de pads: VIDEO (clips)", 11, "" } })
         add ({ id, juce::String::fromUTF8 (label), "Pads", T::button },
              [this, page, note = juce::String::fromUTF8 (note)] (int d, float v) { if (v > 0.5f && hooks.padMode) hooks.padMode (d, page, note); },
              [this, page] (int d) { return page >= 0 && hooks.isPadPage && hooks.isPadPage (d, page); });
@@ -479,9 +480,9 @@ void Actions::build()
              engine.channel (b).pfl = toB;
          });
     add ({ "crossfader_left", "Crossfader a la izquierda", "Mixer", T::button, false },
-         [this] (int, float v) { if (v > 0.5f) { engine.autoXfPerSecond = 0.0f; engine.crossfader = juce::jmax (-1.0f, engine.crossfader.load() - 0.1f); } });
+         [this] (int, float v) { if (v > 0.5f) engine.moveCrossfader (engine.crossfaderHandle() - 0.1f); });
     add ({ "crossfader_right", "Crossfader a la derecha", "Mixer", T::button, false },
-         [this] (int, float v) { if (v > 0.5f) { engine.autoXfPerSecond = 0.0f; engine.crossfader = juce::jmin (1.0f, engine.crossfader.load() + 0.1f); } });
+         [this] (int, float v) { if (v > 0.5f) engine.moveCrossfader (engine.crossfaderHandle() + 0.1f); });
     add ({ "mix_now", "Mezclar ahora (entra el otro deck en sync y cruza en 8 beats)", "Mixer", T::button, false },
          [this] (int, float v)
          {
@@ -638,7 +639,10 @@ void Actions::build()
              {},
              [&a, lo, hi] (int) { return juce::jlimit (0.0f, 1.0f, (a.load() - lo) / (hi - lo)); });
     };
-    globalAbs ("crossfader",        "Crossfader",            engine.crossfader, -1.0f, 1.0f);
+    add ({ "crossfader", "Crossfader", "Mixer", ControlType::absolute, false },
+         [this] (int, float v) { engine.moveCrossfader (juce::jmap (v, -1.0f, 1.0f)); },
+         {},
+         [this] (int) { return juce::jlimit (0.0f, 1.0f, (engine.crossfaderHandle() + 1.0f) * 0.5f); });
     globalAbs ("master_volume",     "Volumen master",        engine.masterDb, -40.0f, 6.0f);
     globalAbs ("headphone_mix",     "Mezcla auriculares",    engine.cueMix, 0.0f, 1.0f);
     globalAbs ("headphone_volume",  "Volumen auriculares",   engine.phonesDb, -40.0f, 6.0f);

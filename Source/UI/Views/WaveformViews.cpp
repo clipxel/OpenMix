@@ -1,4 +1,5 @@
 #include "WaveformViews.h"
+#include "../ControlLayout.h"
 
 namespace om
 {
@@ -298,6 +299,7 @@ void WaveformStrip::refresh()
 
 void WaveformStrip::resized()
 {
+    const ControlLayout::Scope controlLayout (*this, "waveforms");
     auto r = getLocalBounds();
     phaseArea = r.removeFromBottom (phaseBarHeight).withTrimmedRight (26);
     auto controls = r.removeFromRight (26);

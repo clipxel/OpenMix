@@ -293,7 +293,10 @@ const juce::StringArray& FfmpegDecoder::extensions()
         "wma", "asf", "xwma", "opus", "oga", "ogx", "spx", "ape", "wv", "dsf", "dff", "mpc", "mp+", "mpp", "tta",
         "ac3", "eac3", "ec3", "dts", "thd", "mlp", "amr", "awb", "ra", "rm", "tak", "shn", "mka", "webm", "weba",
         "m4b", "m4r", "3gp", "3ga", "au", "snd", "voc", "oma", "at3", "aa3", "gsm", "mp1", "m2a", "mpga", "aifc",
-        "w64", "rf64", "caf", "adts", "loas" };
+        "w64", "rf64", "caf", "adts", "loas",
+        // video files: OpenMix plays their audio (music videos, MPEG, DVD rips…)
+        "mpeg", "mpg", "mpe", "m2p", "vob", "ts", "mts", "m2ts", "m4v", "mov", "qt", "avi", "divx", "mkv",
+        "flv", "f4v", "wmv", "3g2", "ogv", "mxf", "dv" };
     return e;
 }
 

@@ -1,4 +1,5 @@
 #include "MixerView.h"
+#include "../ControlLayout.h"
 #include <BinaryData.h>
 
 namespace om
@@ -125,7 +126,7 @@ MixerView::MixerView (AudioEngine& e) : engine (e)
     crossfader.setRange (-1.0, 1.0);
     crossfader.setDefault (0.0);
     crossfader.setTicks (11);
-    crossfader.bind ({ [this] { return (double) engine.crossfader.load(); }, [this] (double v) { engine.crossfader = (float) v; } });
+    crossfader.bind ({ [this] { return (double) engine.crossfaderHandle(); }, [this] (double v) { engine.moveCrossfader ((float) v); } });
     crossfader.setTooltip ("Crossfader (doble clic: centro)");
 
     curve.setCompact (true);
@@ -289,6 +290,7 @@ void MixerView::bindStrip (Strip& s)
         k.setRange (0.0, 1.0);
         k.setDefault (0.5);
         k.setShowsKill (true);
+        k.setKillOnDoubleClick (true);              // double-click: kill; again: back to the centre
         k.formatter = [] (double v) { return dbText (ChannelStrip::eqKnobToDb ((float) v)); };
         k.bind ({ [&p] { return (double) p.load(); }, [&p] (double v) { p = (float) v; } });
     };
@@ -297,9 +299,9 @@ void MixerView::bindStrip (Strip& s)
     eq (s.low, ch.eqLow);
     s.trim.setArcColour (colour (Col::cue));                  // gain: smaller and in its own colour, apart from the EQ
     s.trim.setTooltip ("Ganancia de canal (Gain)");
-    s.hi.setTooltip ("EQ de agudos (High)");
-    s.mid.setTooltip ("EQ de medios (Mid)");
-    s.low.setTooltip ("EQ de graves (Low)");
+    s.hi.setTooltip ("EQ de agudos (High). Doble clic: corta la banda; otro doble clic: vuelve al centro"_u);
+    s.mid.setTooltip ("EQ de medios (Mid). Doble clic: corta la banda; otro doble clic: vuelve al centro"_u);
+    s.low.setTooltip ("EQ de graves (Low). Doble clic: corta la banda; otro doble clic: vuelve al centro"_u);
 
     s.color.setRange (-1.0, 1.0);
     s.color.setDefault (0.0);
@@ -408,20 +410,39 @@ void MixerView::refresh()
     masterMeter.update();
 
     limBtn.setToggleState (engine.limiter().enabled.load(), juce::dontSendNotification);
+    // GAIN: its centre is the level auto-gain chose for this song (as rekordbox); the tooltip says how much.
+    for (auto& sp : strips)
+    {
+        const float a = engine.autoGain.load() && engine.deck (sp->index).getTrack() != nullptr ? engine.channel (sp->index).autoTrimDb.load() : 0.0f;
+        if (std::abs (a - sp->shownAutoGain) < 0.05f) continue;
+        sp->shownAutoGain = a;
+        juce::String tip = "Ganancia de canal (Gain)"_u;
+        if (engine.autoGain.load())
+            tip << "\nAuto-gain de este tema: "_u << (a > 0 ? "+" : "") << juce::String (a, 1) << " dB · la perilla al centro es ese nivel"_u;
+        sp->trim.setTooltip (tip);
+    }
     if (const bool se = engine.stemEq.load(); se != shownStemEq || eqModeBtn.getToggleState() != se)
     {
         shownStemEq = se;
         eqModeBtn.setToggleState (se, juce::dontSendNotification);
         for (auto& sp : strips)
         {
-            sp->hi.setTooltip (se ? "Stems: hi-hats"_u : "EQ de agudos (High)"_u);
-            sp->mid.setTooltip (se ? "Stems: a la izquierda saca la voz, a la derecha la melodía"_u : "EQ de medios (Mid)"_u);
-            sp->low.setTooltip (se ? "Stems: beat (bombo y bajo)"_u : "EQ de graves (Low)"_u);
+            sp->hi.setTooltip (se ? "Stems: hi-hats"_u : "EQ de agudos (High). Doble clic: corta la banda; otro doble clic: vuelve al centro"_u);
+            sp->mid.setTooltip (se ? "Stems: a la izquierda saca la voz, a la derecha la melodía"_u : "EQ de medios (Mid). Doble clic: corta la banda; otro doble clic: vuelve al centro"_u);
+            sp->low.setTooltip (se ? "Stems: beat (bombo y bajo)"_u : "EQ de graves (Low). Doble clic: corta la banda; otro doble clic: vuelve al centro"_u);
         }
     }
     const float gr = engine.limiter().drainReductionDb();
     const float newGr = juce::jmax (gr, grDb - 0.4f);            // ~24 dB/s fall
     if (std::abs (newGr - grDb) > 0.01f) { grDb = juce::jmax (0.0f, newGr); repaint (grArea); }
+    // Squashing: LIM turns red and says so (lower GAIN or the faders), like a mixer's red master.
+    if (const bool hot = engine.limiter().enabled.load() && grDb > 3.0f; hot != limHot)
+    {
+        limHot = hot;
+        limBtn.setLitColour (hot ? colour (Col::clip) : colour (Col::play));
+        limBtn.setTooltip (hot ? "El limitador está aplastando el sonido: bajá GAIN o los faders"_u
+                               : "Limitador master true-peak (look-ahead). Techo en Configuración › Interfaz"_u);
+    }
 
     // Master clip gets an explicit text label, not just a red segment.
     if (masterMeter.isClipLit() != masterClipShown)
@@ -431,8 +452,19 @@ void MixerView::refresh()
     }
 }
 
+void MixerView::setCentreView (juce::Component* c)
+{
+    if (c == centreView) return;
+    if (centreView != nullptr) removeChildComponent (centreView);
+    centreView = c;
+    if (centreView != nullptr) addAndMakeVisible (centreView);
+    resized();
+    repaint();
+}
+
 void MixerView::resized()
 {
+    const ControlLayout::Scope controlLayout (*this, "mixer");
     auto r = getLocalBounds().reduced (Space::sm, Space::sm);
 
     // BEAT FX column on the right, full height (as on the mixer).
@@ -441,16 +473,28 @@ void MixerView::resized()
     if (showBeatFx) r.removeFromRight (Space::xs);
 
     // Under the channels, across: crossfader block, and above it SOUND COLOR FX.
-    auto xfBlock = r.removeFromBottom (66);
+    // The crossfader block: one row under the crossfader (assign · curve · assign) when it fits,
+    // otherwise the assign switches above and the curve below.
+    const bool xfOneRow = r.getWidth() >= 360;
+    auto xfBlock = r.removeFromBottom (xfOneRow ? 48 : 66);
     r.removeFromBottom (Space::xs);
-    colorArea = r.removeFromBottom (juce::jlimit (50, 60, r.getHeight() / 6));
-    r.removeFromBottom (Space::xs);
+    // With VIDEO, SOUND COLOR FX moves up into the band under the picture (see below), so the
+    // channels keep the full height.
+    const int colorH = juce::jlimit (50, 60, r.getHeight() / 6);
+    colorArea = {};
+    if (centreView == nullptr)
+    {
+        colorArea = r.removeFromBottom (colorH);
+        r.removeFromBottom (Space::xs);
+    }
 
     const int sideW = juce::jlimit (54, 66, r.getWidth() / 5);
     masterArea = r.removeFromLeft (sideW);
     r.removeFromLeft (Space::xs);
 
-    const int stripW = (r.getWidth() - Space::xs) / 2;
+    // VIDEO: a band between the channels for the picture (the knobs keep their room).
+    const int centreW = centreView != nullptr ? juce::jlimit (0, 320, r.getWidth() - Space::xs - 2 * 96) : 0;
+    const int stripW = (r.getWidth() - Space::xs - centreW) / 2;
     const int knobCount = 5;
 
     shown = { engine.visibleDeck (0), engine.visibleDeck (1) };
@@ -501,6 +545,36 @@ void MixerView::resized()
         auto btn = logoArea.removeFromBottom (bh).withSizeKeepingCentre (bw, bh);
         eqModeBtn.setBounds (btn);
         eqModeBtn.setVisible (logoArea.getWidth() > 0);
+        if (centreView != nullptr)
+        {
+            // VIDEO: the master picture takes the whole top of the centre, over the faders too (from the
+            // inner edge of one channel's knobs to the other's), as large as fits; the faders get shorter
+            // and start under it. Between the faders, STEMS and SOUND COLOR FX, centred.
+            auto& m0 = side (0).meter;
+            auto& m1 = side (1).meter;
+            const int l = f0.getX() - 2, rr = f1.getRight() + 2;
+            const int top = side (0).trim.getY(), bottom = f0.getBottom();
+            const int wide = juce::jmax (0, rr - l);
+            const int minFader = 96;
+            const int monitorH = juce::jlimit (0, juce::jmax (0, bottom - top - minFader - Space::sm),
+                                               wide * 9 / 16 + Size::controlSm + 3);
+            centreView->setBounds (l, top, wide, monitorH);
+
+            const int faderTop = top + monitorH + Space::sm;
+            for (int i = 0; i < 2; ++i)
+            {
+                auto& s = side (i);
+                s.fader.setBounds (s.fader.getX(), faderTop, s.fader.getWidth(), bottom - faderTop);
+                s.meter.setBounds (s.meter.getX(), faderTop + 3, s.meter.getWidth(), juce::jmax (0, bottom - faderTop - 6));
+            }
+
+            const int il = m0.getRight() + 4, ir = m1.getX() - 4;
+            auto band = juce::Rectangle<int> (il, faderTop, juce::jmax (0, ir - il), bottom - faderTop);
+            auto stack = band.withSizeKeepingCentre (band.getWidth(), juce::jmin (band.getHeight(), bh + Space::md + colorH));
+            eqModeBtn.setBounds (stack.removeFromTop (bh).withSizeKeepingCentre (bw, bh));
+            stack.removeFromTop (Space::md);
+            colorArea = stack;
+        }
     }
 
     // SOUND COLOR FX: six buttons (two rows) and PARAMETER
@@ -508,6 +582,10 @@ void MixerView::resized()
         auto c = colorArea;
         c.removeFromTop (12);                                   // caption
         const int kw = juce::jmin (78, c.getWidth() / 4);
+        // Short names (SPACE, CRUSH…): the six buttons stay compact, about as wide as the video picture,
+        // with PARAMETER right beside them, the group centred.
+        const int buttonsW = juce::jmin (c.getWidth() - kw - Space::xs, 264);
+        c = c.withSizeKeepingCentre (buttonsW + Space::xs + kw, c.getHeight());
         colorParam.setBounds (c.removeFromRight (kw));
         c.removeFromRight (Space::xs);
         const int bh = (c.getHeight() - 2) / 2, bw = (c.getWidth() - 2 * 2) / 3;
@@ -543,54 +621,73 @@ void MixerView::resized()
     // BEAT FX column
     if (showBeatFx)
     {
+        // Top to bottom, in groups with one rhythm (xs inside a group, md between groups):
+        // the beat display with its arrows · effect and channel · frequency bands, AUTO/TAP ·
+        // TIME and LEVEL/DEPTH · beat pad and ON/OFF.
         auto f = fxArea;
-        f.removeFromTop (16);                                   // caption
-        fxDisplay = f.removeFromTop (46);
-        f.removeFromTop (Space::xs);
-        auto beatRow = f.removeFromTop (Size::controlSm);
-        beatDown.setBounds (beatRow.removeFromLeft (beatRow.getWidth() / 2 - 1));
-        beatRow.removeFromLeft (2);
-        beatUp.setBounds (beatRow);
+        f.removeFromTop (18);                                   // caption
+        fxDisplay = f.removeFromTop (40);
+        {
+            auto d = fxDisplay.reduced (Space::xxs);
+            beatDown.setBounds (d.removeFromLeft (22));
+            beatUp.setBounds (d.removeFromRight (22));
+        }
         f.removeFromTop (Space::xs);
         fxSelect.setBounds (f.removeFromTop (Size::controlSm));
         f.removeFromTop (Space::xs);
         chSelect.setBounds (f.removeFromTop (Size::controlSm));
-        f.removeFromTop (Space::sm);
-        auto bands = f.removeFromTop (Size::controlXs);
-        const int bw = (bands.getWidth() - 4) / 3;
+        f.removeFromTop (Space::md);
+        auto bands = f.removeFromTop (Size::controlSm);
+        const int bw = (bands.getWidth() - 2 * Space::xxs) / 3;
         for (int k = 0; k < 3; ++k)
         {
-            bandBtns[(size_t) k]->setBounds (bands.removeFromLeft (bw));
-            bands.removeFromLeft (2);
+            bandBtns[(size_t) k]->setBounds (k == 2 ? bands : bands.removeFromLeft (bw));
+            bands.removeFromLeft (Space::xxs);
         }
         f.removeFromTop (Space::xs);
-        auto tapRow = f.removeFromTop (Size::controlXs);
-        autoBtn.setBounds (tapRow.removeFromLeft (tapRow.getWidth() / 2 - 1));
-        tapRow.removeFromLeft (2);
+        auto tapRow = f.removeFromTop (Size::controlSm);
+        autoBtn.setBounds (tapRow.removeFromLeft ((tapRow.getWidth() - Space::xxs) / 2));
+        tapRow.removeFromLeft (Space::xxs);
         tapBtn.setBounds (tapRow);
 
-        auto onRow = f.removeFromBottom (Size::controlLg + 4);
-        fxOn.setBounds (onRow);
+        fxOn.setBounds (f.removeFromBottom (Size::controlLg));
         f.removeFromBottom (Space::xs);
-        xpad.setBounds (f.removeFromBottom (28));
-        f.removeFromBottom (Space::xs);
-        // TIME above LEVEL/DEPTH (full width, so the labels fit).
-        const int kh = juce::jlimit (36, 62, f.getHeight() / 2);
+        xpad.setBounds (f.removeFromBottom (26));
+        f.removeFromBottom (Space::md);
+        f.removeFromTop (Space::md);
+        // TIME over LEVEL/DEPTH, same size, centred in what is left.
+        const int kh = juce::jlimit (36, 60, f.getHeight() / 2);
         auto knobs = f.withSizeKeepingCentre (f.getWidth(), juce::jmin (f.getHeight(), 2 * kh));
         fxTime.setBounds (knobs.removeFromTop (knobs.getHeight() / 2));
         fxLevel.setBounds (knobs);
     }
 
-    // Crossfader block: each channel's assign switch above, the crossfader across, curve below
+    // Crossfader block: short, as on a club mixer, centred.
     {
         auto x = xfBlock;
-        auto assignRow = x.removeFromTop (20);
-        const int aw = juce::jmin (110, assignRow.getWidth() / 2 - Space::xs);
-        side (0).assign.setBounds (assignRow.removeFromLeft (assignRow.getWidth() / 2).withSizeKeepingCentre (aw, 20));
-        side (1).assign.setBounds (assignRow.withSizeKeepingCentre (aw, 20));
-        x.removeFromTop (Space::xs);
-        crossfader.setBounds (x.removeFromTop (24).reduced (Space::md, 0));
-        curve.setBounds (x.withSizeKeepingCentre (juce::jmin (190, x.getWidth()), 16));
+        if (xfOneRow)
+        {
+            auto xfRow = x.removeFromTop (24);
+            crossfader.setBounds (xfRow.withSizeKeepingCentre (juce::jmin (xfRow.getWidth() - 2 * Space::md, 240), 24));
+            x.removeFromTop (Space::xs);
+            auto row = x.removeFromTop (20).reduced (Space::md, 0);
+            const int cw = juce::jmin (190, row.getWidth() / 3);
+            const int aw = juce::jmin (110, (row.getWidth() - cw) / 2 - Space::sm);
+            side (0).assign.setBounds (row.removeFromLeft (aw));
+            side (1).assign.setBounds (row.removeFromRight (aw));
+            curve.setBounds (row.withSizeKeepingCentre (cw, 18));
+        }
+        else
+        {
+            auto assignRow = x.removeFromTop (20);
+            const int aw = juce::jmin (110, assignRow.getWidth() / 2 - Space::xs);
+            side (0).assign.setBounds (assignRow.removeFromLeft (assignRow.getWidth() / 2).withSizeKeepingCentre (aw, 20));
+            side (1).assign.setBounds (assignRow.withSizeKeepingCentre (aw, 20));
+            x.removeFromTop (Space::xs);
+            auto xfRow = x.removeFromTop (24);
+            crossfader.setBounds (xfRow.withSizeKeepingCentre (juce::jmin (xfRow.getWidth() - 2 * Space::md, 240), 24));
+            curve.setBounds (x.withSizeKeepingCentre (juce::jmin (190, x.getWidth()), 16));
+        }
     }
 }
 
@@ -608,7 +705,7 @@ void MixerView::paint (juce::Graphics& g)
                     Theme::get().deckColour (sp->index), juce::Justification::centred);
     }
 
-    if (logoArea.getWidth() > 20 && logoArea.getHeight() > 20)
+    if (centreView == nullptr && logoArea.getWidth() > 20 && logoArea.getHeight() > 20)
     {
         static const auto logo = juce::ImageCache::getFromMemory (BinaryData::logomark_png, BinaryData::logomark_pngSize);
         if (logo.isValid())
@@ -626,22 +723,20 @@ void MixerView::paint (juce::Graphics& g)
         Text::caption (g, "BEAT FX", fxArea.withHeight (14).toFloat(), colour (Col::textSecondary));
     Text::caption (g, "SOUND COLOR FX", colorArea.withHeight (12).toFloat(), colour (Col::textTertiary));
 
-    // BEAT FX display: effect, beat and where it sits, like the mixer's screen.
+    // BEAT FX display: the beat, large and centred between its arrows; under it, where the
+    // effect sits. The effect itself is the selector below.
     if (showBeatFx && ! fxDisplay.isEmpty())
     {
         auto d = fxDisplay.toFloat();
-        g.setColour (colour (Col::bgField));
-        g.fillRoundedRectangle (d, 4.0f);
-        g.setColour (colour (Col::line));
-        g.drawRoundedRectangle (d.reduced (0.5f), 4.0f, 1.0f);
-        auto in = d.reduced (6.0f, 4.0f);
         const bool on = engine.beatFx().on.load();
-        Text::draw (g, shownFx, in.removeFromTop (16.0f), font (Type::label, Weight::bold),
-                    on ? colour (Col::clip) : colour (Col::textPrimary), juce::Justification::centredLeft);
-        auto row = in.removeFromTop (18.0f);
-        Text::draw (g, shownBeat, row.removeFromLeft (row.getWidth() * 0.5f), font (Type::deckTitle, Weight::bold),
-                    colour (Col::textPrimary), juce::Justification::centredLeft);
-        Text::draw (g, shownTarget, row, font (Type::caption, Weight::bold), colour (Col::textSecondary), juce::Justification::centredRight);
+        g.setColour (colour (Col::bgField));
+        g.fillRoundedRectangle (d, Radius::lg);
+        g.setColour (on ? colour (Col::clip).withAlpha (0.7f) : colour (Col::line));
+        g.drawRoundedRectangle (d.reduced (0.5f), Radius::lg, 1.0f);
+        auto in = d.reduced (24.0f, 3.0f);
+        Text::draw (g, shownBeat, in.removeFromTop (in.getHeight() * 0.62f), font (Type::deckTitle, Weight::bold),
+                    on ? colour (Col::clip) : colour (Col::textPrimary), juce::Justification::centredBottom);
+        Text::draw (g, "BEAT", in, font (Type::micro, Weight::bold), colour (Col::textTertiary), juce::Justification::centred);
     }
 
     // Limiter gain reduction: bar grows right-to-left, 0…12 dB.

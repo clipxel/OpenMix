@@ -1,4 +1,5 @@
 #include "AutoMixPanel.h"
+#include "../ControlLayout.h"
 
 namespace om
 {
@@ -225,6 +226,7 @@ void AutoMixPanel::itemDropped (const SourceDetails& d)
 //==============================================================================
 void AutoMixPanel::resized()
 {
+    const ControlLayout::Scope controlLayout (*this, "automix");
     auto r = getLocalBounds().reduced (Space::md);
     r.removeFromLeft (1);   // separator line
     headerArea = r.removeFromTop (24);

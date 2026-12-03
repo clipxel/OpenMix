@@ -85,6 +85,8 @@ namespace Analysis
     /** Integrated loudness in LUFS (ITU-R BS.1770-4 / EBU R128: K-weighting,
         400 ms blocks, −70 LUFS absolute and −10 LU relative gates). Silence → −100. */
     double integratedLoudness (const juce::AudioBuffer<float>& audio, double sampleRate);
+    /** True peak in dBTP (4× oversampled, as BS.1770): inter-sample peaks of a master at 0 dBFS. */
+    double truePeakDb (const juce::AudioBuffer<float>& audio);
 
     juce::String camelotToMusical (const juce::String& camelot);
     bool camelotCompatible (const juce::String& a, const juce::String& b);

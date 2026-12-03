@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
-            libgl1-mesa-dev libcurl4-openssl-dev xvfb
+            libgl1-mesa-dev libcurl4-openssl-dev xvfb nasm
 
       - name: Motor de stems (ONNX Runtime 1.32.0, licencia MIT, verificado por SHA-256)
         run: |
@@ -75,7 +75,7 @@ jobs:
         with:
           msystem: MINGW64
           update: false
-          install: make diffutils mingw-w64-x86_64-gcc
+          install: make diffutils mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
 
       - name: FFmpeg en caché
         id: ffcache
@@ -94,14 +94,15 @@ jobs:
       - name: Compilar FFmpeg (macOS universal)
         if: runner.os == 'macOS' && steps.ffcache.outputs.cache-hit != 'true'
         run: |
+          brew install nasm    # x86_64: SIMD para decodificar video rápido en Mac Intel
           cp -R ffmpeg-8.1.4 ff-arm64 && cp -R ffmpeg-8.1.4 ff-x86
           sh scripts/build-ffmpeg.sh "$PWD/ff-arm64" "$PWD/ffi-arm64" --install-name-dir='@loader_path' \
              --arch=arm64 --cc="clang -arch arm64" --extra-ldflags="-arch arm64 -mmacosx-version-min=12.0" --extra-cflags="-mmacosx-version-min=12.0" > ff-arm64.log 2>&1 || { tail -40 ff-arm64.log; exit 1; }
           sh scripts/build-ffmpeg.sh "$PWD/ff-x86" "$PWD/ffi-x86" --install-name-dir='@loader_path' \
-             --enable-cross-compile --target-os=darwin --arch=x86_64 --cc="clang -arch x86_64" --disable-x86asm \
+             --enable-cross-compile --target-os=darwin --arch=x86_64 --cc="clang -arch x86_64" \
              --extra-ldflags="-arch x86_64 -mmacosx-version-min=12.0" --extra-cflags="-mmacosx-version-min=12.0" > ff-x86.log 2>&1 || { tail -40 ff-x86.log; exit 1; }
           mkdir -p ffmpeg-out
-          for f in libavutil.60.dylib libswresample.6.dylib libavcodec.62.dylib libavformat.62.dylib; do
+          for f in libavutil.60.dylib libswresample.6.dylib libswscale.9.dylib libavcodec.62.dylib libavformat.62.dylib; do
             lipo -create "ffi-arm64/lib/$f" "ffi-x86/lib/$f" -output "ffmpeg-out/$f"
           done
           lipo -archs ffmpeg-out/libavformat.62.dylib
@@ -109,22 +110,22 @@ jobs:
       - name: Compilar FFmpeg (Linux)
         if: runner.os == 'Linux' && steps.ffcache.outputs.cache-hit != 'true'
         run: |
-          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-x86asm > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
+          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
           mkdir -p ffmpeg-out
-          for f in libavutil.so.60 libswresample.so.6 libavcodec.so.62 libavformat.so.62; do cp -L "ffi/lib/$f" ffmpeg-out/; done
+          for f in libavutil.so.60 libswresample.so.6 libswscale.so.9 libavcodec.so.62 libavformat.so.62; do cp -L "ffi/lib/$f" ffmpeg-out/; done
 
       - name: Compilar FFmpeg (Windows)
         if: runner.os == 'Windows' && steps.ffcache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           # Hilos de Windows y el runtime de MinGW adentro de cada DLL: nada que falte en otra PC.
-          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-x86asm --disable-pthreads --enable-w32threads \
+          sh scripts/build-ffmpeg.sh "$PWD/ffmpeg-8.1.4" "$PWD/ffi" --disable-pthreads --enable-w32threads \
              --extra-ldflags="-static-libgcc -static" > ff.log 2>&1 || { tail -40 ff.log; exit 1; }
           mkdir -p ffmpeg-out
-          for f in avutil-60.dll swresample-6.dll avcodec-62.dll avformat-62.dll; do cp "ffi/bin/$f" ffmpeg-out/; done
+          for f in avutil-60.dll swresample-6.dll swscale-9.dll avcodec-62.dll avformat-62.dll; do cp "ffi/bin/$f" ffmpeg-out/; done
           objdump -p ffmpeg-out/*.dll | grep "DLL Name" | sort -u | tee deps.txt
           # Solo DLLs de Windows o de FFmpeg mismo.
-          if grep -v -i -E "DLL Name: (kernel32|msvcrt|bcrypt|user32|advapi32|ole32|shell32|ws2_32|api-ms-win-[a-z0-9-]+|ucrtbase|avutil-60|avcodec-62|swresample-6|avformat-62)\.dll" deps.txt; then
+          if grep -v -i -E "DLL Name: (kernel32|msvcrt|bcrypt|user32|advapi32|ole32|shell32|ws2_32|api-ms-win-[a-z0-9-]+|ucrtbase|avutil-60|avcodec-62|swresample-6|swscale-9|avformat-62)\.dll" deps.txt; then
             echo "FFmpeg depende de una DLL que no trae Windows"; exit 1
           fi
 
@@ -253,7 +254,7 @@ jobs:
           mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/openmix
           install -m 755 openmix ~/.local/bin/openmix
           install -m 644 libonnxruntime.so ~/.local/share/openmix/libonnxruntime.so
-          for f in libav*.so.* libswresample.so.*; do install -m 644 "$f" ~/.local/share/openmix/"$f"; done
+          for f in libav*.so.* libswresample.so.* libswscale.so.*; do install -m 644 "$f" ~/.local/share/openmix/"$f"; done
           install -m 644 openmix.png ~/.local/share/openmix/openmix.png
           sed -e "s|^Exec=.*|Exec=$HOME/.local/bin/openmix|" -e "s|^Icon=.*|Icon=$HOME/.local/share/openmix/openmix.png|" \
               openmix.desktop > ~/.local/share/applications/openmix.desktop

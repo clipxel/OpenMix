@@ -1348,4 +1348,51 @@ bool camelotCompatible (const juce::String& a, const juce::String& b)
     return (sameLetter && (diff == 0 || diff == 1 || diff == 11)) || (! sameLetter && diff == 0);
 }
 
+double truePeakDb (const juce::AudioBuffer<float>& audio)
+{
+    // 4× polyphase windowed sinc (32 taps per phase). Only samples near the top are oversampled:
+    // an inter-sample peak can exceed its neighbours by a few dB at most.
+    constexpr int phases = 4, half = 16;
+    static const auto coef = []
+    {
+        std::array<std::array<float, 2 * half>, phases> c {};
+        for (int ph = 1; ph < phases; ++ph)
+        {
+            const double frac = (double) ph / phases;
+            for (int k = 0; k < 2 * half; ++k)
+            {
+                const double x = (double) (k - half + 1) - frac;
+                const double w = 0.42 + 0.5 * std::cos (juce::MathConstants<double>::pi * x / half)
+                               + 0.08 * std::cos (2.0 * juce::MathConstants<double>::pi * x / half);   // Blackman
+                c[(size_t) ph][(size_t) k] = (float) ((std::abs (x) < 1e-9 ? 1.0 : std::sin (juce::MathConstants<double>::pi * x) / (juce::MathConstants<double>::pi * x)) * w);
+            }
+        }
+        return c;
+    }();
+    const int n = audio.getNumSamples();
+    float samplePeak = 0.0f;
+    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+        samplePeak = juce::jmax (samplePeak, audio.getMagnitude (ch, 0, n));
+    if (samplePeak <= 0.0f) return -100.0;
+    float peak = samplePeak;
+    const float near = samplePeak * 0.5f;            // −6 dB under the sample peak
+    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+    {
+        const float* x = audio.getReadPointer (ch);
+        for (int i = half; i < n - half; ++i)
+        {
+            if (std::abs (x[i]) < near && std::abs (x[i + 1]) < near) continue;
+            for (int ph = 1; ph < phases; ++ph)
+            {
+                float y = 0.0f;
+                const auto& c = coef[(size_t) ph];
+                for (int k = 0; k < 2 * half; ++k)
+                    y += c[(size_t) k] * x[i - half + 1 + k];
+                peak = juce::jmax (peak, std::abs (y));
+            }
+        }
+    }
+    return juce::Decibels::gainToDecibels ((double) peak, -100.0);
+}
+
 } // namespace om::Analysis

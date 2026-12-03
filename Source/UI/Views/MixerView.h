@@ -48,7 +48,10 @@ public:
     bool showsBeatFx() const noexcept               { return showBeatFx; }
     void paint (juce::Graphics&) override;
     void resized() override;
-    std::function<void()> onStemEqChanged;          // the EQ button switched frequencies ↔ stems (to save)
+    std::function<void()> onStemEqChanged;
+    /** VIDEO: a picture between the channels, in place of the OpenMix mark (nullptr: the mark).
+        The channels make room for it. */
+    void setCentreView (juce::Component*);          // the EQ button switched frequencies ↔ stems (to save)
 
 private:
     struct Strip
@@ -60,6 +63,7 @@ private:
         Fader fader { true };
         LevelMeter meter { true };
         Segmented assign { { "A", "THRU", "B" } };
+        float shownAutoGain = 1000.0f;         // auto-gain shown in the GAIN tooltip
     };
 
     void bindStrip (Strip&);
@@ -78,6 +82,7 @@ private:
     Button eqModeBtn { "STEMS" };                // between the channels: EQ knobs on frequencies or on stems
     bool shownStemEq = false;
     float grDb = 0.0f;           // displayed gain reduction (with decay)
+    bool limHot = false;         // LIM in red: the limiter is squashing (more than 3 dB)
     juce::Rectangle<int> grArea;
     LevelMeter masterMeter { true };
     Knob cueMix { "MIXING", true }, phones { "LEVEL", false };
@@ -90,8 +95,8 @@ private:
     int colorSelected = (int) ChannelStrip::Color::filter;       // −1: none lit
 
     // BEAT FX
-    Button beatDown { {}, Icon::chevronLeft }, beatUp { {}, Icon::chevronRight };
-    Button fxSelect { "ECHO" }, chSelect { "MASTER" };
+    Button beatDown { {}, Icon::chevronLeft, Button::Style::ghost }, beatUp { {}, Icon::chevronRight, Button::Style::ghost };
+    Button fxSelect { "ECHO", Icon::chevronDown, Button::Style::standard }, chSelect { "MASTER", Icon::chevronDown, Button::Style::standard };
     std::array<std::unique_ptr<Button>, 3> bandBtns;              // FX FREQUENCY: LOW · MID · HI
     Knob fxLevel { "LEVEL/DEPTH", false }, fxTime { "TIME", false };
     Button tapBtn { "TAP" }, autoBtn { "AUTO" };
@@ -102,6 +107,7 @@ private:
 
     juce::Rectangle<int> masterArea, clipLabelArea, phonesArea, colorArea, fxArea, fxDisplay, logoArea;
     bool masterClipShown = false;
+    juce::Component* centreView = nullptr;
     juce::String shownFx, shownBeat, shownTarget;
 };
 

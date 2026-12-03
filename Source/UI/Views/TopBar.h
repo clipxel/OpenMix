@@ -21,7 +21,10 @@ public:
     std::function<void()> onToggleAutoMix;
     std::function<void()> onOpenFeedback;
     std::function<void(juce::Component&)> onOpenView;
+    std::function<void(juce::Component&)> onOpenWindows;
     void setAutoMixState (bool panelOpen, bool running);
+    std::function<void()> onToggleVideo;
+    void setVideoState (bool panelOpen, bool outputOn);
     /** Effects workspace: 0 = BEAT FX (club mixer, one effect section), 1 = 3 FX per deck. */
     std::function<void (int)> onFxModeChange;
     void setFxModeVisible (bool visible)           { if (fxMode.isVisible() != visible) { fxMode.setVisible (visible); resized(); } }
@@ -36,7 +39,9 @@ private:
     Button rec { "REC", Icon::record, Button::Style::standard };
     Button settings { {}, Icon::settings, Button::Style::ghost };
     Button viewBtn { "VISTA" };
+    Button windowsBtn { "VENTANAS" };
     Button automixBtn { "AUTOMIX" };
+    Button videoBtn { "VIDEO" };
     Segmented fxMode { { "BEAT FX", "3 FX" } };
     Button helpBtn { {}, Icon::support, Button::Style::ghost };
     void showHelpMenu();

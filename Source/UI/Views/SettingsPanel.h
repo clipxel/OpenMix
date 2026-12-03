@@ -82,12 +82,15 @@ private:
     Button resetSizes { juce::String::fromUTF8 ("Restablecer tamaños originales") };
     Segmented xfCurve { { "SUAVE", "CORTE", "POTENCIA" } };
     Segmented limCeiling { { "-0.1 dBTP", "-0.5 dBTP", "-1.0 dBTP" } };
+    Segmented autoGainLevel { { "-6", "-9", "-11", "-14" } };     // LUFS; -9 as rekordbox
+    static constexpr float autoGainLevels[4] { -6.0f, -9.0f, -11.0f, -14.0f };
     Button helpCommunity { "Unirme a la comunidad (WhatsApp)" }, helpInstagram { "Escribir por Instagram" }, helpReport { "Escribinos un comentario o reporte" }, helpDonate { juce::String::fromUTF8 ("♥  Apoyá OpenMix con una donación") };
-    Segmented stemMode { { "CALIDAD", juce::String::fromUTF8 ("RÁPIDO") } };
+    Segmented stemMode { { juce::String::fromUTF8 ("RÁPIDO"), "CALIDAD" } };   // RÁPIDO by default (any computer)
     Segmented eqMode { { "FRECUENCIAS", "STEMS" } };
     juce::ToggleButton stemAutoToggle { juce::String::fromUTF8 ("Separar cada tema al cargarlo (si el modelo ya está bajado)") };
     juce::ToggleButton autoCueToggle { "Auto cue: al cargar un tema sin cue, ponerlo en el primer golpe" };
-    juce::ToggleButton autoGainToggle { juce::String::fromUTF8 ("Auto-gain: igualar sonoridad al cargar (objetivo -14 LUFS; la perilla GAIN en el centro = nivel automático)") };
+    juce::ToggleButton mixHeadroomToggle { juce::String::fromUTF8 ("Margen al mezclar: con dos temas a fondo, el master baja 3 dB en vez de aplastarse") };
+    juce::ToggleButton autoGainToggle { juce::String::fromUTF8 ("Auto-gain al cargar · nivel (LUFS):") };
 
     // Controllers
     class BindingList;

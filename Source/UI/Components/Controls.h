@@ -33,6 +33,8 @@ public:
     void useAccentWhenLit()                       { useAccent = true; repaint(); }
     void setPadColour (std::optional<juce::Colour> c) { padColour = c; repaint(); }
     void setSubText (const juce::String& s)       { if (s != subText) { subText = s; repaint(); } }
+    /** Pads: a picture filling the face (video clips); the pad colour becomes its outline. */
+    void setImage (const juce::Image& i)          { if (! (i == image)) { image = i; repaint(); } }
     void setTextType (Type t, Weight w)           { textType = t; textWeight = w; repaint(); }
 
     /** Development marker: the control is visible so the layout can be judged,
@@ -59,6 +61,7 @@ private:
     bool notImplemented = false;
     bool captionBesideIcon = false, fitCaption = false;
     std::optional<juce::Colour> padColour;
+    juce::Image image;
     juce::String subText;
     Type textType = Type::label;
     Weight textWeight = Weight::semibold;
@@ -105,6 +108,10 @@ public:
     void setAlwaysShowValue (bool a)              { alwaysValue = a; repaint(); }
     /** Draws a small "kill" marker when the value sits at minimum (EQ). */
     void setShowsKill (bool k)                    { showsKill = k; }
+    /** EQ: a double-click kills the band (minimum); another double-click brings it back to the centre. */
+    void setKillOnDoubleClick (bool k)            { killOnDoubleClick = k; }
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void toggleKill();
     enum class LabelPosition { below, left, right };
     void setLabelPosition (LabelPosition p)       { if (labelPosition != p) { labelPosition = p; repaint(); } }
 
@@ -116,7 +123,7 @@ private:
     bool alwaysValue = false;
     juce::String label;
     bool bipolar;
-    bool showsKill = false;
+    bool showsKill = false, killOnDoubleClick = false;
     LabelPosition labelPosition = LabelPosition::below;
     std::optional<juce::Colour> arcColour;
 };
