@@ -218,13 +218,19 @@ std::unique_ptr<juce::AudioFormatReader> AudioEngine::openAudio (juce::AudioForm
     auto usable = [] (const std::unique_ptr<juce::AudioFormatReader>& r) { return r != nullptr && r->lengthInSamples > 0 && r->sampleRate > 0; };
     if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (file) }; usable (r))
         return r;
-    // Windows: M4A / AAC / ALAC and anything else the system itself plays.
-    if (auto r = WindowsDecoder::open (file); usable (r))
-        return r;
-    // Every other format (WMA, Opus, APE, WavPack, DSD, Musepack, AC3, the sound of video files…),
-    // recognised by its content, so a wrong extension does not matter either.
+    // Windows: M4A / AAC / ALAC go to the system's own decoders first. Every other format (WMA,
+    // Opus, APE, WavPack, DSD, Musepack, AC3, the sound of video files…) goes to FFmpeg first,
+    // recognised by its content: the system reports a wrong sample rate for some (MPEG-TS), and
+    // it stays as a fallback for anything FFmpeg cannot open.
+    const bool systemFirst = file.hasFileExtension ("m4a;m4b;m4r;mp4;aac;alac;3gp;3g2");
+    if (systemFirst)
+        if (auto r = WindowsDecoder::open (file); usable (r))
+            return r;
     if (auto r = FfmpegDecoder::open (file); usable (r))
         return r;
+    if (! systemFirst)
+        if (auto r = WindowsDecoder::open (file); usable (r))
+            return r;
     // The extension lies (or is missing): let the built-in decoders look at the content. The MP3
     // decoder accepts almost any data as frames, so only a file that looks like MP3 goes to it.
     const bool looksMp3 = describeAudioContent (file) == "es MP3";
