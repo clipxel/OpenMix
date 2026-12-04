@@ -2,6 +2,12 @@
   "_comment": "Noticias de la portada, de la más nueva a la más vieja. tag: Próximamente, Novedad, Versión… link es opcional.",
   "news": [
     {
+      "date": "2026-12-04",
+      "tag": "Versión",
+      "title": "OpenMix 3.0: una vista principal nueva y las vistas de Serato, rekordbox y Traktor",
+      "text": "OpenMix estrena su vista principal: cada control está donde lo tiene un programa de DJ profesional, con efectos, pads y loop al costado del plato y un mixer con GAIN, HIGH, MID, LOW y FILTRO en columna. La vista de siempre sigue disponible con el nombre Alternativa. Además, desde Vista podés elegir las disposiciones de Serato, rekordbox y Traktor, para mezclar con la pantalla que ya conocés. En la mezcla, el SYNC entra en fase sin saltos, tocar la onda con QUANTIZE encendido adelanta el tema sin descuadrarlo y los ecos ya no saturan."
+    },
+    {
       "date": "2026-12-03",
       "tag": "Versión",
       "title": "OpenMix 2.8: video, pantalla a tu medida y un sonido más limpio",
