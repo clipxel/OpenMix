@@ -1,5 +1,6 @@
 #include "DeckView.h"
 #include "../ControlLayout.h"
+#include "FxPanel.h"
 #include "../../Library/Library.h"
 #include <thread>
 
@@ -14,6 +15,8 @@ static juce::String formatTime (double seconds, bool tenths = true)
     return tenths ? juce::String::formatted ("%d:%04.1f", m, std::floor (s * 10.0) / 10.0)
                   : juce::String::formatted ("%d:%02d", m, (int) s);
 }
+
+static constexpr std::array<double, 11> skinLoopSizes { 1.0 / 32, 1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 2, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0 };
 
 static juce::String loopSizeLabel (double beats)
 {
@@ -255,6 +258,8 @@ void JogWheel::paintVideo (juce::Graphics& g)
 void JogWheel::paint (juce::Graphics& g)
 {
     if (video != nullptr) { paintVideo (g); return; }
+    if (face == 1) { paintRekordbox (g); return; }
+    if (face == 2) { paintSerato (g); return; }
     auto bounds = getLocalBounds().toFloat();
     const float d = juce::jmin (bounds.getWidth(), bounds.getHeight()) - 2.0f;
     auto disc = juce::Rectangle<float> (d, d).withCentre (bounds.getCentre());
@@ -558,7 +563,178 @@ DeckView::DeckView (AudioEngine& e, int i)
         pads[(size_t) p] = std::move (b);
     }
 
+    // FX rows (VirtualDJ view): clic on the name switches the effect, the arrow picks it, the slider is its
+    // level and the gear shows its settings.
+    for (int k = 0; k < (int) fxRows.size(); ++k)
+    {
+        auto& row = fxRows[(size_t) k];
+        auto& fx = engine.deckFx (i, k);
+        row.type.setTextType (Type::micro, Weight::bold);
+        row.type.setFitCaption (true);
+        row.type.setLitColour (deckCol);
+        row.type.setTooltip ("Clic: activar o desactivar el efecto"_u);
+        row.type.onClick = [&fx] { fx.enabled = ! fx.enabled.load(); };
+        row.arrow.setTooltip ("Elegir otro efecto"_u);
+        row.arrow.onClick = [this, k] { FxPanel::showTypeMenu (engine, index, k, &fxRows[(size_t) k].type); };
+        row.level.setRange (0.0, 1.0);
+        row.level.setDefault (0.5);
+        row.level.setCapColour (deckCol);
+        row.level.setTooltip ("Cantidad del efecto (doble clic: la de siempre)"_u);
+        row.level.formatter = [] (double v) { return juce::String ((int) std::round (v * 100)) + "%"; };
+        row.level.bind ({ [&fx] { return (double) fx.wet.load(); }, [&fx] (double v) { fx.wet = (float) v; } });
+        row.edit.setTooltip ("Ajustes del efecto"_u);
+        row.edit.onClick = [this, k] { showFxEditor (k); };
+        for (auto* c : std::initializer_list<juce::Component*> { &row.type, &row.arrow, &row.level, &row.edit })
+            addChildComponent (c);
+    }
+
+    ejectBtn.setTooltip ("Expulsar el tema (con el deck parado)"_u);
+    ejectBtn.onClick = [this] { if (! deck.isPlaying()) deck.setTrack (nullptr); };
+    stopBtn.setTooltip ("Stop: parar y volver al cue"_u);
+    stopBtn.onClick = [this] { deck.setPlaying (false); deck.seek (deck.getCuePoint()); };
+    userSlider.setRange (-12.0, 12.0, 1.0);
+    userSlider.setDefault (0.0);
+    userSlider.setCapColour (deckCol);
+    userSlider.setTooltip ("Tono: sube o baja la tonalidad en semitonos (doble clic: original)"_u);
+    userSlider.formatter = [] (double v) { const int k = (int) std::round (v); return (k > 0 ? "+" : "") + juce::String (k); };
+    userSlider.bind ({ [this] { return (double) deck.getKeyShift(); }, [this] (double v) { deck.setKeyShift ((int) std::round (v)); } });
+    pitchBack.setTooltip ("Volver el pitch a 0 de a poco (doble clic en el fader: al instante)"_u);
+    pitchBack.onClick = [this] { deck.pitchResetPressed(); };
+    for (auto* c : std::initializer_list<juce::Component*> { &ejectBtn, &stopBtn, &userSlider, &pitchBack })
+        addChildComponent (c);
+
+    // Traktor, rekordbox and Serato views ----------------------------------------
+    masterBtn.setTooltip ("Deck maestro: el tempo que siguen los demás al sincronizar"_u);
+    masterBtn.setLitColour (colour (Col::sync));
+    masterBtn.onClick = [this] { engine.masterDeck = engine.masterDeck.load() == index ? -1 : index; };
+    cupBtn.setTooltip ("CUP: vuelve al cue y arranca al soltar"_u);
+    cupBtn.onPress = [this] { if (deck.hasTrack()) { deck.setPlaying (false); deck.seek (deck.getCuePoint()); } };
+    cupBtn.onRelease = [this] { if (deck.hasTrack()) deck.setPlaying (true); };
+    keySyncBtn.setTooltip ("Key sync: lleva la tonalidad a la del otro deck"_u);
+    keySyncBtn.onClick = [this]
+    {
+        const auto other = engine.deck (engine.otherDeck (index)).getEffectiveKey();
+        if (deck.hasTrack() && other.isNotEmpty() && deck.getTrack()->meta.key.isNotEmpty())
+            deck.setKeyShift (Analysis::semitonesToMatch (deck.getTrack()->meta.key, other));
+    };
+    syncOffBtn.setTooltip ("Apagar el sync"_u);
+    syncOffBtn.onClick = [this] { deck.setSync (false); };
+    toStartBtn.setTooltip ("Ir al comienzo del tema"_u);
+    toStartBtn.onClick = [this] { if (deck.hasTrack()) deck.seek (0.0); };
+    advBtn.setTooltip ("Mostrar u ocultar los pads"_u);
+    advBtn.onClick = [this] { skinPadsOpen = ! skinPadsOpen; advBtn.setIcon (skinPadsOpen ? Icon::chevronUp : Icon::chevronDown); resized(); repaint(); };
+    keyDown.setTooltip ("Bajar un semitono"_u);
+    keyUp.setTooltip ("Subir un semitono"_u);
+    keyDown.onClick = [this] { deck.setKeyShift (deck.getKeyShift() - 1); };
+    keyUp.onClick = [this] { deck.setKeyShift (deck.getKeyShift() + 1); };
+    auBtn.setTooltip ("Auto beat loop: el número es el tamaño, las flechas lo cambian"_u);
+    maBtn.setTooltip ("Loop manual: IN y OUT"_u);
+    auBtn.onClick = [this] { rbManual = false; resized(); };
+    maBtn.onClick = [this] { rbManual = true; resized(); };
+    activeBtn.setTooltip ("Activar o salir del loop"_u);
+    activeBtn.onClick = [this]
+    {
+        if (deck.isLoopActive()) deck.exitLoop();
+        else if (deck.getLoopEnd() > deck.getLoopStart()) deck.reloop();
+        else deck.setAutoLoop (deck.getAutoLoopSize());
+    };
+    editGridBtn.setTooltip ("Editor de grilla (BPM y beat 1)"_u);
+    editGridBtn.onClick = [this] { openGridEditor(); };
+    for (int k = 0; k < (int) loopSizeBtns.size(); ++k)
+    {
+        auto& b = loopSizeBtns[(size_t) k];
+        b.setFitCaption (true);
+        b.setTooltip ("Loop de este tamaño (otra vez: salir)"_u);
+        b.onClick = [this, k] { setLoopSize (skinLoopSizes[(size_t) juce::jlimit (0, (int) skinLoopSizes.size() - 1, loopFirst + k)]); };
+    }
+    {
+        const Icon icons[4] = { Icon::dot, Icon::playlist, Icon::loop, Icon::music };
+        const char* tips[4] = { "Cue points", "Loops guardados", "Roll", "Sampler" };
+        const PadMode modes[4] = { PadMode::hotCue, PadMode::savedLoop, PadMode::roll, PadMode::sampler };
+        for (int k = 0; k < 4; ++k)
+        {
+            auto& b = padModeBtns[(size_t) k];
+            b.setIcon (icons[k]);
+            b.setStyle (Button::Style::ghost);
+            b.setTooltip (tips[k]);
+            const auto m = modes[k];
+            b.onClick = [this, m] { setPadMode (m); };
+        }
+    }
+    for (auto* c : std::initializer_list<juce::Component*> { &masterBtn, &cupBtn, &keySyncBtn, &syncOffBtn, &toStartBtn, &advBtn,
+                                                             &keyDown, &keyUp, &auBtn, &maBtn, &activeBtn, &editGridBtn })
+        addChildComponent (c);
+    for (auto& b : loopSizeBtns) addChildComponent (b);
+    for (auto& b : padModeBtns) addChildComponent (b);
+
     setPadMode (PadMode::hotCue);
+}
+
+namespace
+{
+    /** The gear of an FX row: the effect's two dials (level and its own parameter). */
+    struct FxEditor : juce::Component
+    {
+        FxEditor (AudioEngine& e, int deck, int slot) : fx (e.deckFx (deck, slot))
+        {
+            const auto t = (BeatFx::Type) fx.type.load();
+            const auto col = Theme::get().deckColour (deck);
+            wet.setRange (0.0, 1.0);
+            wet.setDefault (0.5);
+            wet.setArcColour (col);
+            wet.formatter = [] (double v) { return juce::String ((int) std::round (v * 100)) + "%"; };
+            wet.bind ({ [this] { return (double) fx.wet.load(); }, [this] (double v) { fx.wet = (float) v; } });
+            param.setLabel (BeatFx::paramName (t));
+            param.setRange (0.0, 1.0);
+            param.setDefault (0.5);
+            param.setArcColour (col);
+            param.setAlwaysShowValue (true);
+            param.formatter = [t] (double v) { return BeatFx::paramText (t, (float) v); };
+            param.bind ({ [this] { return (double) fx.param.load(); }, [this] (double v) { fx.param = (float) v; } });
+            wet.syncFromEngine();
+            param.syncFromEngine();
+            addAndMakeVisible (wet);
+            addAndMakeVisible (param);
+            setSize (180, 96);
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (6);
+            wet.setBounds (r.removeFromLeft (r.getWidth() / 2));
+            param.setBounds (r);
+        }
+        BeatFx& fx;
+        Knob wet { "LEVEL", false }, param { "BEAT", false };
+    };
+}
+
+void DeckView::showFxEditor (int slot)
+{
+    auto& b = fxRows[(size_t) slot].edit;
+    juce::CallOutBox::launchAsynchronously (std::make_unique<FxEditor> (engine, index, slot),
+                                            getLocalArea (&b, b.getLocalBounds()), this);
+}
+
+void DeckView::showDeckOptions()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("DECK " + juce::String (index + 1));
+    juce::PopupMenu range;
+    for (double r : { 0.06, 0.08, 0.16, 0.5, 1.0 })
+        range.addItem (juce::String::fromUTF8 ("±") + juce::String ((int) std::round (r * 100.0)) + "%", true,
+                       std::abs (deck.getPitchRange() - r) < 1e-6, [this, r] { deck.setPitchRange (r); });
+    m.addSubMenu ("Rango del pitch", range);
+    m.addItem ("Editor de grilla (BPM y beat 1)", deck.hasTrack(), false, [this] { openGridEditor(); });
+    m.addSeparator();
+    m.addItem ("Reverse", deck.hasTrack(), deck.isReverse(), [this] { reverseBtn.triggerClick(); });
+    m.addItem ("Brake", deck.hasTrack(), deck.isBraking(), [this] { brakeBtn.triggerClick(); });
+    if (skin == Skin::serato)
+    {
+        m.addSeparator();
+        m.addItem ("Key lock", true, deck.isKeyLock(), [this] { deck.setKeyLock (! deck.isKeyLock()); });
+        m.addItem ("Quantize", true, deck.isQuantizeOn(), [this] { deck.setQuantize (! deck.isQuantizeOn()); });
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gridBtn));
 }
 
 void DeckView::setShowJog (bool s)
@@ -1064,7 +1240,7 @@ void DeckView::updatePads()
             {
                 const auto t = deck.getHotCue (p);
                 const auto n = juce::String (p + 1);
-                b.setButtonText (n);
+                b.setButtonText (skin == Skin::rekordbox ? juce::String::charToString ((juce::juce_wchar) ('A' + p)) : n);
                 b.setSubText (t >= 0.0 ? formatTime (t) : juce::String());
                 b.setEnabled (hasTrack);
                 b.setTooltip (t >= 0.0 ? "Saltar al hot cue " + n + juce::String::fromUTF8 (" (⇧-clic o clic derecho: borrar)")
@@ -1254,8 +1430,33 @@ void DeckView::refresh()
                         std::abs (deck.getPitch()) < 1.0e-6, Theme::get().deckColour (index));
 
     const auto loopSize = deck.isLoopActive() ? deck.getLoopBeats() : deck.getAutoLoopSize();
-    loopToggle.setButtonText ("LOOP " + loopSizeLabel (loopSize));
-    pitchRange.setButtonText (juce::String::fromUTF8 ("±") + juce::String ((int) std::round (deck.getPitchRange() * 100.0)) + "%");
+    loopToggle.setButtonText (vdjLayout || skin != Skin::none ? loopSizeLabel (loopSize) : "LOOP " + loopSizeLabel (loopSize));
+    if (skin != Skin::none) refreshSkin();
+    if (vdjLayout)
+    {
+        for (int k = 0; k < (int) fxRows.size(); ++k)
+        {
+            auto& row = fxRows[(size_t) k];
+            auto& fx = engine.deckFx (index, k);
+            if (const int t = fx.type.load(); t != row.lastType)
+            {
+                row.lastType = t;
+                row.type.setButtonText (BeatFx::typeName ((BeatFx::Type) t));
+            }
+            if (row.type.getToggleState() != fx.enabled.load())
+            {
+                row.type.setToggleState (fx.enabled.load(), juce::dontSendNotification);
+                repaint (sideLabels.empty() ? juce::Rectangle<int>() : sideLabels.front().first);
+            }
+            row.level.syncFromEngine();
+        }
+        if (! loopBarArea.isEmpty()) repaint (loopBarArea);
+    }
+    {
+        const auto range = juce::String::fromUTF8 ("±") + juce::String ((int) std::round (deck.getPitchRange() * 100.0)) + "%";
+        pitchRange.setButtonText (range);
+        if (vdjLayout) userSlider.syncFromEngine();
+    }
 
     updatePads();
 
@@ -1294,6 +1495,39 @@ void DeckView::resized()
     auto r = getLocalBounds().reduced (Space::md, Space::sm);
     const int gap = Space::sm;
 
+    // VirtualDJ view with the effects in the deck: its own arrangement (see layoutVirtualDj).
+    vdjLayout = viewLayout == ViewLayout::virtualDj && deckFxRows && r.getWidth() >= 440 && r.getHeight() >= 240;
+    // Traktor, rekordbox and Serato: each program's deck, when it fits.
+    skin = Skin::none;
+    if (! vdjLayout && r.getWidth() >= 360)
+    {
+        if (viewLayout == ViewLayout::traktor && r.getHeight() >= 200)        skin = Skin::traktor;
+        else if (viewLayout == ViewLayout::rekordbox && r.getHeight() >= 170) skin = Skin::rekordbox;
+        else if (viewLayout == ViewLayout::serato && r.getHeight() >= 110)    skin = Skin::serato;
+    }
+    applyLook (vdjLayout ? 1 : skin == Skin::traktor ? 2 : skin == Skin::rekordbox ? 3 : skin == Skin::serato ? 4 : 0);
+    sideLabels.clear();
+    loopBarArea = {};
+    vdjSplitY = -1;
+    pitchFrame = {};
+    deckTab = {};
+    if (skin != Skin::none)
+    {
+        pitchValueArea = {};
+        padArea = {};
+        if (skin == Skin::traktor)   return layoutTraktor (r);
+        if (skin == Skin::rekordbox) return layoutRekordbox (r);
+        return layoutSerato (r);
+    }
+    if (vdjLayout)
+    {
+        // The deck's letter in a tab on the outside of the track strip, as in VirtualDJ.
+        auto top = r.withHeight ((dense ? 40 : 46) + Space::xs + (dense ? 22 : 28));
+        deckTab = index % 2 == 0 ? top.removeFromLeft (24) : top.removeFromRight (24);
+        if (index % 2 == 0) r.removeFromLeft (24 + Space::xs); else r.removeFromRight (24 + Space::xs);
+        r = r.withY (getLocalBounds().reduced (Space::md, Space::sm).getY());
+    }
+
     headerArea = r.removeFromTop (dense ? 40 : 46);
     // 1 | 3 / 2 | 4: next to the DECK label.
     for (int k = 0; k < 2; ++k)
@@ -1304,12 +1538,32 @@ void DeckView::resized()
     overview.setBounds (r.removeFromTop (dense ? 22 : 28));
     r.removeFromTop (gap);
 
+    for (auto& row : fxRows)
+        for (auto* c : std::initializer_list<juce::Component*> { &row.type, &row.arrow, &row.level, &row.edit })
+            c->setVisible (vdjLayout);
+    for (auto* c : std::initializer_list<juce::Component*> { &ejectBtn, &stopBtn, &userSlider, &pitchBack })
+        c->setVisible (vdjLayout);
+    pitchRange.setVisible (! vdjLayout);
+    gridBtn.onClick = [this] { if (vdjLayout) showDeckOptions(); else openGridEditor(); };
+    if (vdjLayout)
+    {
+        // The body uses the full width (the tab is only beside the track strip).
+        const auto full = getLocalBounds().reduced (Space::md, Space::sm);
+        return layoutVirtualDj (r.withX (full.getX()).withWidth (full.getWidth()));
+    }
+    jumpBack.setVisible (true);
+    jumpFwd.setVisible (true);
+    padPrev.setVisible (true);
+    padNext.setVisible (true);
+    for (auto* b : { &reverseBtn, &brakeBtn, &censorBtn }) b->setVisible (true);
+
     const bool serato = viewLayout == ViewLayout::serato;
     const bool sidePads = viewLayout == ViewLayout::virtualDj && r.getWidth() >= 400 && r.getHeight() >= 205;
     const int padRows = serato ? 1 : 2;
     // Pads grow with the deck (a large deck gets pads you can hit); without the jog, the room the platter
     // would take goes to the pads and the transport, so a small deck has no empty band in the middle.
-    int padRowH = juce::jlimit (26, serato ? 72 : 56, (r.getHeight() - 150) / 3);
+    // Pads follow the deck's height (like the platter): smaller deck, smaller pads.
+    int padRowH = juce::jlimit (22, serato ? 72 : 56, juce::jmin ((r.getHeight() - 150) / 3, r.getHeight() * 9 / 100));
     int transportH = serato ? juce::jlimit ((int) Size::transport, 64, r.getHeight() / 9) : (int) Size::transport;
     if (! showJog && ! sidePads)
     {
@@ -1486,6 +1740,182 @@ void DeckView::resized()
     layoutLoopAndPads (loopRow, padRowH);
 }
 
+void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
+{
+    // As VirtualDJ's deck. Deck 1 / 3 (left of the mixer), left to right:
+    //   [FX | three effects] [EXTRA | slider + 4 buttons] | platter | ▸ | pitch
+    //   [PADS | page + 8 pads]  [LOOP | bar · ‹ size › · IN OUT]  | CUE · PLAY · SYNC
+    // Deck 2 / 4 mirrors the columns (pitch at the left, next to the mixer; name strips on the right),
+    // but inside each block everything reads the same way, and around the platter eject and stop stay
+    // at the left, VINYL and SLIP at the top right. Small controls with air between them, as VirtualDJ.
+    const bool left = index % 2 == 0;
+    const int gap = 10, xs = 5;
+    auto outerSide = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromLeft (w) : a.removeFromRight (w); };
+    auto innerSide = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromRight (w) : a.removeFromLeft (w); };
+    r.removeFromTop (4);
+
+    // Platter and pitch: about 37 % of the deck.
+    auto platter = innerSide (r, juce::jlimit (200, 440, r.getWidth() * 37 / 100));
+    innerSide (r, gap);
+
+    const int labelW = 13;
+    const int rowH = juce::jlimit (18, 24, (r.getHeight() - gap) / 6 - 2 * xs);
+    // Rows in each half spread over the half's height (VirtualDJ keeps them evenly spaced).
+    const int halfH = (r.getHeight() - gap) / 2;
+    auto top = r.removeFromTop (halfH);
+    r.removeFromTop (gap);
+    vdjSplitY = top.getBottom() + gap / 2;
+    auto bottom = r;
+    const int smallW = juce::jlimit (80, 170, (top.getWidth() - 2 * labelW - 3 * xs) * 31 / 100);
+    auto rowsIn = [rowH] (juce::Rectangle<int> area, int count)
+    {
+        // `count` rows of rowH, the free height shared between them.
+        const int space = juce::jmax (4, (area.getHeight() - count * rowH) / juce::jmax (1, count));
+        std::vector<juce::Rectangle<int>> rows;
+        auto a = area.withTrimmedTop (space / 2);
+        for (int i = 0; i < count; ++i) { rows.push_back (a.removeFromTop (rowH)); a.removeFromTop (space); }
+        return rows;
+    };
+
+    {
+        auto fx = top;
+        sideLabels.push_back ({ outerSide (fx, labelW), "FX" });
+        outerSide (fx, xs);
+        auto extra = innerSide (fx, smallW + labelW + xs);
+        innerSide (fx, gap);
+        sideLabels.push_back ({ outerSide (extra, labelW), "EXTRA" });
+        outerSide (extra, xs);
+
+        // Each effect: its name (clic = on / off) with the arrow for the list, the slider, the gear.
+        const auto lines = rowsIn (fx, 3);
+        for (int k = 0; k < (int) fxRows.size(); ++k)
+        {
+            auto line = lines[(size_t) k];
+            auto& row = fxRows[(size_t) k];
+            auto name = line.removeFromLeft (juce::jlimit (80, 150, line.getWidth() * 44 / 100));
+            row.arrow.setBounds (name.removeFromRight (rowH));
+            name.removeFromRight (1);
+            row.type.setBounds (name);
+            row.edit.setBounds (line.removeFromRight (rowH));
+            line.removeFromRight (gap);
+            line.removeFromLeft (gap);
+            row.level.setBounds (line.withSizeKeepingCentre (line.getWidth(), rowH));
+        }
+
+        // EXTRA: the key slider, then Q · key lock and STEMS · CENSOR.
+        const auto lines2 = rowsIn (extra, 3);
+        userSlider.setBounds (lines2[0].reduced (lines2[0].getWidth() / 8, 0));
+        const int bw = (extra.getWidth() - xs) / 2;
+        auto pair = [&] (juce::Rectangle<int> line, Button& a, Button& b)
+        {
+            a.setBounds (line.removeFromLeft (bw));
+            b.setBounds (line.withTrimmedLeft (xs));
+            a.setVisible (true);
+            b.setVisible (true);
+        };
+        pair (lines2[1], quantize, keyLock);
+        pair (lines2[2], stemsBtn, censorBtn);
+        reverseBtn.setVisible (false);
+        brakeBtn.setVisible (false);
+    }
+
+    {
+        auto pads8 = bottom;
+        sideLabels.push_back ({ outerSide (pads8, labelW), "PADS" });
+        outerSide (pads8, xs);
+        auto loop = innerSide (pads8, smallW + labelW + xs);
+        innerSide (pads8, gap);
+        sideLabels.push_back ({ outerSide (loop, labelW), "LOOP" });
+        outerSide (loop, xs);
+
+        // The page drop-down over pads 1 and 2. (VirtualDJ's arrows beside it change the page's
+        // parameter; OpenMix's pages have none, so the page is chosen from the list only.)
+        const auto lines = rowsIn (pads8, 3);
+        const int pw = (pads8.getWidth() - 3 * xs) / 4;
+        padPageBtn.tint = Theme::get().deckColour (deck.getIndex());
+        padPageBtn.setBounds (lines[0].withWidth (juce::jmax (110, 2 * pw + xs)));
+        padPrev.setVisible (false);
+        padNext.setVisible (false);
+        for (int row = 0; row < 2; ++row)
+        {
+            auto line = lines[(size_t) row + 1];
+            for (int c = 0; c < 4; ++c)
+            {
+                pads[(size_t) (row * 4 + c)]->setBounds (c == 3 ? line : line.removeFromLeft (pw));
+                line.removeFromLeft (xs);
+            }
+        }
+
+        // LOOP: the bar with its dot, ‹ size › (clic on the size = auto loop of that many beats), IN and OUT.
+        const auto ll = rowsIn (loop, 3);
+        loopBarArea = ll[0];
+        auto sizeRow = ll[1];
+        const int aw = rowH + 4;
+        loopHalf.setBounds (sizeRow.removeFromLeft (aw));
+        loopDouble.setBounds (sizeRow.removeFromRight (aw));
+        loopToggle.setIcon (Icon::none);
+        loopToggle.setBounds (sizeRow.reduced (xs, 0));
+        auto io = ll[2];
+        const int iw = (io.getWidth() - xs) / 2;
+        loopIn.setBounds (io.removeFromLeft (iw));
+        loopOut.setBounds (io.withTrimmedLeft (xs));
+        jumpBack.setVisible (false);
+        jumpFwd.setVisible (false);
+    }
+
+    // Platter side.
+    {
+        auto p = platter;
+        // Pitch next to the mixer, in its frame: "+0.0" on top, the fader, − and + under the frame.
+        auto pitchCol = innerSide (p, 40);
+        auto bendRow = pitchCol.removeFromBottom (rowH);
+        bendDown.setBounds (bendRow.removeFromLeft (bendRow.getWidth() / 2 - 2));
+        bendUp.setBounds (bendRow.withTrimmedLeft (4));
+        pitchCol.removeFromBottom (xs);
+        pitchFrame = pitchCol;
+        auto pf = pitchCol.reduced (3);
+        pitchValueArea = pf.removeFromTop (20);
+        pf.removeFromTop (xs);
+        pitch.setBounds (pf.reduced (7, 2));
+        pitchZero.setBounds ({});
+        // The small arrow outside the middle of the pitch: back to 0 % gradually.
+        auto arrowCol = innerSide (p, 14);
+        pitchBack.setIcon (left ? Icon::chevronRight : Icon::chevronLeft);
+        pitchBack.setBounds (arrowCol.withSizeKeepingCentre (14, 20).withY (pitch.getBounds().getCentreY() - 10));
+        innerSide (p, xs);
+
+        // CUE · PLAY · SYNC under the platter, compact; the deck's options (gear) beside them.
+        auto transport = p.removeFromBottom (rowH + 4);
+        p.removeFromBottom (gap);
+        auto gear = outerSide (transport, 16);
+        gridBtn.setBounds (gear.withSizeKeepingCentre (16, 16));
+        const int tw = juce::jmin (64, (transport.getWidth() - 2 * xs) / 3);
+        auto t = transport.withSizeKeepingCentre (3 * tw + 2 * xs, transport.getHeight());
+        cue.setBounds (t.removeFromLeft (tw));
+        t.removeFromLeft (xs);
+        play.setBounds (t.removeFromLeft (tw));
+        t.removeFromLeft (xs);
+        sync.setBounds (t);
+
+        // Around the platter: eject top left, stop bottom left, VINYL and SLIP top right (both decks).
+        const int cw = 40, ch = 15, bs = 20;
+        ejectBtn.setBounds (p.getX(), p.getY(), bs, bs);
+        stopBtn.setBounds (p.getX(), p.getBottom() - bs, bs, bs);
+        vinylBtn.setBounds (p.getRight() - cw, p.getY(), cw, ch);
+        slip.setBounds (p.getRight() - cw, p.getY() + ch + 3, cw, ch);
+        vinylBtn.setVisible (true);
+        slip.setButtonText ("SLIP");
+
+        if (videoMode)
+            jog.setBounds (p.withTrimmedTop (2 * ch + 2 * xs));
+        else
+        {
+            const int d = juce::jmin (p.getWidth() - 2 * (bs + 4), p.getHeight());
+            jog.setBounds (juce::Rectangle<int> (d, d).withCentre (p.getCentre()));
+        }
+    }
+}
+
 void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
 {
     const int gap = Space::sm;
@@ -1552,6 +1982,13 @@ void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
 void DeckView::paint (juce::Graphics& g)
 {
     g.fillAll (colour (Col::bgPanel));
+    if (skin != Skin::none)
+    {
+        paintSkin (g);
+        g.setColour (colour (Col::line));
+        g.fillRect (getLocalBounds().removeFromBottom (1));
+        return;
+    }
 
     const auto deckCol = Theme::get().deckColour (index);
     const auto track = deck.getTrack();
@@ -1628,8 +2065,82 @@ void DeckView::paint (juce::Graphics& g)
                     colour (Col::textTertiary));
     }
 
+    if (vdjLayout)
+    {
+        if (! deckTab.isEmpty())
+        {
+            g.setColour (deckCol.withAlpha (0.85f));
+            g.fillRoundedRectangle (deckTab.toFloat(), 3.0f);
+            Text::draw (g, juce::String::charToString ((juce::juce_wchar) ('A' + index)), deckTab.toFloat(),
+                        font (Type::title, Weight::bold), colour (Col::bgPanel), juce::Justification::centred);
+        }
+        if (! pitchFrame.isEmpty())
+        {
+            g.setColour (colour (Col::line));
+            g.drawRoundedRectangle (pitchFrame.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        }
+        // The name strips of FX, EXTRA, PADS and LOOP (read upwards), with their dot.
+        for (const auto& [area, name] : sideLabels)
+        {
+            const auto a = area.toFloat();
+            g.setColour (colour (Col::bgRaised));
+            g.fillRoundedRectangle (a, 3.0f);
+            bool lit = false;
+            if (name == "FX")
+                for (int k = 0; k < AudioEngine::numDeckFx; ++k) lit = lit || engine.deckFx (index, k).enabled.load();
+            if (name == "LOOP") lit = deck.isLoopActive();
+            const auto dot = juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ a.getCentreX(), a.getBottom() - 9.0f });
+            g.setColour (lit ? deckCol : colour (Col::textDisabled));
+            g.fillEllipse (dot);
+            juce::Graphics::ScopedSaveState state (g);
+            g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, a.getCentreX(), a.getCentreY()));
+            const auto text = juce::Rectangle<float> (a.getHeight() - 16.0f, a.getWidth()).withCentre (a.getCentre()).translated (6.0f, 0.0f);
+            Text::draw (g, name, text, font (Type::micro, Weight::bold), colour (Col::textTertiary), juce::Justification::centred);
+        }
+        if (vdjSplitY > 0 && ! sideLabels.empty())
+        {
+            int x0 = getWidth(), x1 = 0;
+            for (const auto& l : sideLabels) { x0 = juce::jmin (x0, l.first.getX()); x1 = juce::jmax (x1, l.first.getRight()); }
+            for (auto* c : std::initializer_list<juce::Component*> { &fxRows[0].edit, &keyLock, &censorBtn, &quantize, &stemsBtn, &fxRows[0].type })
+            { x0 = juce::jmin (x0, c->getX()); x1 = juce::jmax (x1, c->getRight()); }
+            g.setColour (colour (Col::line));
+            g.fillRect (x0, vdjSplitY, x1 - x0, 1);
+            // And the line between the blocks and the platter.
+            const int xv = index % 2 == 0 ? x1 + Space::sm / 2 : x0 - Space::sm / 2 - 1;
+            g.fillRect (xv, sideLabels[0].first.getY(), 1, sideLabels[2].first.getBottom() - sideLabels[0].first.getY());
+        }
+        // LOOP indicator: a dot and a bar, lit while a loop plays (the bar fills through the loop).
+        if (! loopBarArea.isEmpty())
+        {
+            auto lb = loopBarArea.toFloat().reduced (2.0f, 0.0f);
+            const bool on = deck.isLoopActive();
+            const auto dot = (index % 2 == 0 ? lb.removeFromLeft (lb.getHeight()) : lb.removeFromRight (lb.getHeight())).withSizeKeepingCentre (9.0f, 9.0f);
+            g.setColour (on ? deckCol : colour (Col::textDisabled));
+            g.fillEllipse (dot);
+            auto bar = lb.withSizeKeepingCentre (lb.getWidth() * 0.6f, 6.0f);
+            g.setColour (colour (Col::bgRaised));
+            g.fillRoundedRectangle (bar, 2.5f);
+            if (on)
+            {
+                const double len = deck.getLoopEnd() - deck.getLoopStart();
+                const float f = len > 0.0 ? (float) juce::jlimit (0.0, 1.0, (deck.getPosition() - deck.getLoopStart()) / len) : 1.0f;
+                g.setColour (deckCol);
+                g.fillRoundedRectangle (bar.withWidth (juce::jmax (5.0f, bar.getWidth() * f)), 2.5f);
+            }
+        }
+        // Pitch in a box over the fader, as "+0.0".
+        if (! pitchValueArea.isEmpty())
+        {
+            const auto a = pitchValueArea.toFloat();
+            g.setColour (colour (Col::bgRaised));
+            g.fillRoundedRectangle (a, 4.0f);
+            const auto pct = deck.getPitch() * 100.0;
+            Text::drawTabular (g, (pct >= 0 ? "+" : "") + juce::String (pct, 1), a, font (Type::label, Weight::semibold),
+                               std::abs (pct) > 0.05 ? deckCol : colour (Col::textPrimary), juce::Justification::centred);
+        }
+    }
     // Pitch value under the fader
-    if (! pitchValueArea.isEmpty())
+    else if (! pitchValueArea.isEmpty())
         Text::drawTabular (g, juce::String (deck.getPitch() * 100.0, 1), pitchValueArea.toFloat(), font (Type::micro, Weight::semibold),
                            colour (Col::textSecondary), juce::Justification::centred);
 
@@ -1705,6 +2216,630 @@ void DeckView::itemDropped (const SourceDetails& d)
     repaint();
     if (onLoadRequest)
         onLoadRequest (juce::File (d.description.toString().fromFirstOccurrenceOf ("track:", false, false)));
+}
+
+
+//==============================================================================
+// Traktor, rekordbox and Serato views: each program's deck with its controls where that program has them.
+
+void DeckView::showOnly (std::initializer_list<juce::Component*> list, bool withPads)
+{
+    std::vector<juce::Component*> all { &overview, &jog, &sync, &cue, &play, &quantize, &keyLock, &slip, &pitch, &pitchRange, &pitchZero,
+                                        &bendDown, &bendUp, &loopHalf, &loopDouble, &loopToggle, &loopIn, &loopOut, &jumpBack, &jumpFwd,
+                                        &reverseBtn, &brakeBtn, &censorBtn, &gridBtn, &vinylBtn, &stemsBtn, &padPageBtn, &padPrev, &padNext,
+                                        &deckPick[0], &deckPick[1], &ejectBtn, &stopBtn, &userSlider, &pitchBack, &masterBtn, &cupBtn,
+                                        &keySyncBtn, &syncOffBtn, &toStartBtn, &advBtn, &keyDown, &keyUp, &auBtn, &maBtn, &activeBtn, &editGridBtn };
+    for (auto& b : loopSizeBtns) all.push_back (&b);
+    for (auto& b : padModeBtns) all.push_back (&b);
+    for (auto& row : fxRows) for (auto* c : std::initializer_list<juce::Component*> { &row.type, &row.arrow, &row.level, &row.edit }) all.push_back (c);
+    for (auto* c : all) if (std::find (list.begin(), list.end(), c) == list.end()) c->setVisible (false);
+    for (auto* c : list) c->setVisible (true);
+    for (auto& p : pads) p->setVisible (withPads);
+}
+
+void DeckView::applyLook (int look)
+{
+    if (look == shownLook) return;
+    const int before = shownLook;
+    shownLook = look;
+    const bool sk = look >= 2;
+    loopHalf.setButtonText (look == 0 ? "½"_u : juce::String());
+    loopHalf.setIcon (look == 0 ? Icon::none : Icon::chevronLeft);
+    loopDouble.setButtonText (look == 0 ? "2×"_u : juce::String());
+    loopDouble.setIcon (look == 0 ? Icon::none : Icon::chevronRight);
+    const auto small = look == 0 ? Type::label : Type::caption;
+    for (auto* b : { &cue, &sync, &quantize, &loopIn, &loopOut, &stemsBtn, &censorBtn, &masterBtn, &cupBtn, &keySyncBtn, &syncOffBtn,
+                     &auBtn, &maBtn, &activeBtn, &editGridBtn, &keyLock, &reverseBtn })
+        b->setTextType (small, Weight::semibold);
+    for (auto& b : loopSizeBtns) b.setTextType (Type::caption, Weight::semibold);
+    loopToggle.setTextType (look == 3 ? Type::title : small, Weight::bold);
+    for (auto& pad : pads) pad->setTextType (small, Weight::bold);
+    for (auto* b : { &vinylBtn, &slip }) b->setTextType (look == 0 ? Type::label : Type::micro, Weight::bold);
+    vinylBtn.setIcon (look == 0 ? Icon::jog : Icon::none);
+    gridBtn.setIcon (look == 0 ? Icon::waveform : look == 2 ? Icon::music : look == 4 ? Icon::chevronDown : Icon::settings);
+    gridBtn.setButtonText (look == 0 ? juce::String ("GRID") : juce::String());
+    gridBtn.setStyle (look == 0 ? Button::Style::standard : Button::Style::ghost);
+    slip.setButtonText (look == 2 ? "FLX" : "SLIP");
+    reverseBtn.setIcon (look == 2 ? Icon::none : Icon::reverse);
+    censorBtn.setButtonText (look == 4 ? juce::String() : juce::String ("CENSOR"));
+    play.setIcon (sk ? Icon::play : Icon::playPause);
+    keyLock.setIcon (look == 3 ? Icon::none : Icon::lock);
+    keyLock.setButtonText (look == 3 ? "MT" : "");
+    sync.setButtonText (look == 3 ? "BEAT SYNC" : "SYNC");
+    sync.setFitCaption (look == 3);
+    bendDown.setIcon (look == 2 ? Icon::chevronLeft : Icon::minus);
+    bendUp.setIcon (look == 2 ? Icon::chevronRight : Icon::plus);
+    pitchBack.setButtonText (look == 4 ? "R" : "");
+    if (look == 4) pitchBack.setIcon (Icon::none);
+    jog.setFace (look == 3 ? 1 : look == 4 ? 2 : 0);
+    loopFirst = look == 2 ? 6 : 2;
+    gridBtn.onClick = [this, look]
+    {
+        if (look == 1 || look == 4) showDeckOptions();
+        else openGridEditor();
+    };
+    // Traktor and Serato: the arrows beside the loop sizes show smaller or larger sizes.
+    if (look == 2 || look == 4)
+    {
+        const int shownSizes = look == 2 ? 3 : 8;
+        loopHalf.onClick = [this] { loopFirst = juce::jmax (0, loopFirst - 1); refreshSkin(); };
+        loopDouble.onClick = [this, shownSizes] { loopFirst = juce::jmin ((int) skinLoopSizes.size() - shownSizes, loopFirst + 1); refreshSkin(); };
+    }
+    else
+    {
+        loopHalf.onClick = [this]
+        {
+            if (deck.isLoopActive()) deck.scaleLoop (0.5);
+            else deck.setAutoLoopSize (juce::jmax (1.0 / 32.0, deck.getAutoLoopSize() * 0.5));
+        };
+        loopDouble.onClick = [this]
+        {
+            if (deck.isLoopActive()) deck.scaleLoop (2.0);
+            else deck.setAutoLoopSize (juce::jmin (32.0, deck.getAutoLoopSize() * 2.0));
+        };
+    }
+    lastHeaderKey.clear();
+
+    // Back to OpenMix's or VirtualDJ's deck after a program's: everything they show by default.
+    if (look <= 1 && before >= 2)
+    {
+        showOnly ({ &overview, &sync, &cue, &play, &quantize, &keyLock, &slip, &pitch, &pitchRange, &pitchZero, &bendDown, &bendUp,
+                    &loopHalf, &loopDouble, &loopToggle, &loopIn, &loopOut, &jumpBack, &jumpFwd, &reverseBtn, &brakeBtn, &censorBtn,
+                    &gridBtn, &vinylBtn, &stemsBtn, &padPageBtn, &padPrev, &padNext, &deckPick[0], &deckPick[1] }, true);
+        jog.setVisible (showJog);
+    }
+}
+
+void DeckView::setLoopSize (double beats)
+{
+    if (! deck.hasTrack()) return;
+    if (deck.isLoopActive() && std::abs (deck.getLoopBeats() - beats) < 1.0e-6) { deck.exitLoop(); return; }
+    if (deck.isLoopActive()) deck.exitLoop();
+    deck.setAutoLoopSize (beats);
+    deck.setAutoLoop (beats);
+}
+
+void DeckView::layoutTraktor (juce::Rectangle<int> r)
+{
+    // As Traktor's track deck (both decks alike, tempo fader on the right):
+    //   cover · title / artist / album · time · BPM · letter
+    //   SYNC MASTER · phase meter · nudge ◀ ▶
+    //   the waveform with the tempo fader beside it
+    //   |◀ · overview · grid
+    //   ▶ CUE CUP FLX REV · ‹ 2 4 8 › · IN OUT ACTIVE · ˅ (the pads, under it when open)
+    const int xs = 3;
+    auto head = r.removeFromTop (dense ? 44 : 54);
+    headerArea = head;
+    skinLetter = head.removeFromRight (28);
+    head.removeFromRight (xs);
+    skinBpm = head.removeFromRight (66);
+    head.removeFromRight (3 * xs);
+    skinTime = head.removeFromRight (62);
+    head.removeFromRight (3 * xs);
+    skinArt = head.removeFromLeft (head.getHeight()).reduced (3);
+    head.removeFromLeft (3 * xs);
+    skinTitle = head;
+    r.removeFromTop (xs);
+
+    auto row = r.removeFromTop (20);
+    const int sw = juce::jlimit (44, 64, row.getWidth() / 9);
+    sync.setBounds (row.removeFromLeft (sw));
+    row.removeFromLeft (2);
+    masterBtn.setBounds (row.removeFromLeft (sw));
+    row.removeFromLeft (10);
+    bendUp.setBounds (row.removeFromRight (34));
+    row.removeFromRight (2);
+    bendDown.setBounds (row.removeFromRight (34));
+    row.removeFromRight (10);
+    skinPhase = row.reduced (0, 6);
+    r.removeFromTop (xs + 1);
+
+    auto bottom = r.removeFromBottom (24);
+    r.removeFromBottom (xs + 1);
+    juce::Rectangle<int> padsRow;
+    if (skinPadsOpen) { padsRow = r.removeFromBottom (30); r.removeFromBottom (xs + 1); }
+    auto ovRow = r.removeFromBottom (24);
+    r.removeFromBottom (xs + 1);
+    toStartBtn.setBounds (ovRow.removeFromLeft (22));
+    gridBtn.setBounds (ovRow.removeFromRight (24));
+    overview.setBounds (ovRow.reduced (3, 0));
+
+    auto fader = r.removeFromRight (30);
+    r.removeFromRight (xs);
+    localWaveform.setBounds (r);
+    pitch.setBounds (fader.reduced (5, 0));
+
+    const int bw = juce::jlimit (26, 46, bottom.getWidth() / 15);
+    auto take = [&bottom] (Button& b, int w) { b.setBounds (bottom.removeFromLeft (w)); bottom.removeFromLeft (2); };
+    auto takeR = [&bottom] (Button& b, int w) { b.setBounds (bottom.removeFromRight (w)); bottom.removeFromRight (2); };
+    take (play, bw + 8);
+    take (cue, bw);
+    take (cupBtn, bw);
+    take (slip, bw);
+    take (reverseBtn, bw);
+    bottom.removeFromLeft (8);
+    takeR (advBtn, 22);
+    bottom.removeFromRight (6);
+    takeR (activeBtn, bw + 14);
+    takeR (loopOut, bw);
+    takeR (loopIn, bw);
+    bottom.removeFromRight (8);
+    const int lw = juce::jmax (16, juce::jmin (bw, (bottom.getWidth() - 2 * 18 - 8) / 3));
+    auto lp = bottom.withSizeKeepingCentre (juce::jmin (bottom.getWidth(), 2 * 18 + 3 * lw + 8), bottom.getHeight());
+    loopHalf.setBounds (lp.removeFromLeft (18));
+    lp.removeFromLeft (2);
+    loopDouble.setBounds (lp.removeFromRight (18));
+    lp.removeFromRight (2);
+    for (int k = 0; k < 3; ++k)
+    {
+        loopSizeBtns[(size_t) k].setBounds (k == 2 ? lp : lp.removeFromLeft (lw));
+        lp.removeFromLeft (2);
+    }
+
+    if (skinPadsOpen)
+    {
+        padPageBtn.tint = Theme::get().deckColour (deck.getIndex());
+        padPageBtn.setBounds (padsRow.removeFromLeft (juce::jmin (130, padsRow.getWidth() / 4)));
+        padsRow.removeFromLeft (4);
+        const int pw = (padsRow.getWidth() - 7 * 3) / 8;
+        for (int p = 0; p < 8; ++p) { pads[(size_t) p]->setBounds (p == 7 ? padsRow : padsRow.removeFromLeft (pw)); padsRow.removeFromLeft (3); }
+    }
+    showOnly ({ &sync, &masterBtn, &bendDown, &bendUp, &toStartBtn, &gridBtn, &overview, &pitch, &play, &cue, &cupBtn, &slip, &reverseBtn,
+                &advBtn, &activeBtn, &loopOut, &loopIn, &loopHalf, &loopDouble, &loopSizeBtns[0], &loopSizeBtns[1], &loopSizeBtns[2],
+                skinPadsOpen ? (juce::Component*) &padPageBtn : (juce::Component*) &toStartBtn }, skinPadsOpen);
+    localWaveform.setVisible (true);
+    refreshSkin();
+}
+
+void DeckView::layoutRekordbox (juce::Rectangle<int> r)
+{
+    // As rekordbox's performance deck:
+    //   number · cover · title / artist  BPM · time · KEY SYNC ‹ ±0 › · BEAT SYNC / MASTER
+    //   the overview
+    //   pads A–H (two columns) with the page under them · loop (size, ‹ ›, AU MA) · CUE PLAY · platter · SLIP Q MT
+    // Deck 2 has the pads and the loop on its right; around the platter it reads the same way.
+    const bool left = index % 2 == 0;
+    auto head = r.removeFromTop (dense ? 40 : 46);
+    headerArea = head;
+    skinNum = head.removeFromLeft (12);
+    auto bs = head.removeFromRight (66);
+    sync.setBounds (bs.removeFromTop (bs.getHeight() / 2 + 2).reduced (0, 1));
+    masterBtn.setBounds (bs.withTrimmedTop (3).reduced (0, 1));
+    head.removeFromRight (8);
+    auto ks = head.removeFromRight (88);
+    keySyncBtn.setBounds (ks.removeFromTop (ks.getHeight() / 2).reduced (0, 1));
+    keyDown.setBounds (ks.removeFromLeft (20));
+    keyUp.setBounds (ks.removeFromRight (20));
+    skinKey = ks;
+    head.removeFromRight (8);
+    skinArt = head.removeFromLeft (head.getHeight()).reduced (2);
+    head.removeFromLeft (8);
+    skinTitle = head;
+    r.removeFromTop (3);
+    overview.setBounds (r.removeFromTop (dense ? 26 : 34));
+    r.removeFromTop (6);
+
+    auto body = r;
+    auto inner = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromRight (w) : a.removeFromLeft (w); };
+    auto pitchCol = inner (body, 24);
+    pitch.setBounds (pitchCol.reduced (4, 0));
+    inner (body, 6);
+
+    const int jd = juce::jlimit (60, 230, juce::jmin (body.getHeight(), body.getWidth() * 34 / 100));
+    const int colW = juce::jlimit (30, 46, jd / 4);
+    auto group = inner (body, colW + 6 + jd + 6 + colW);
+    auto cp = group.removeFromLeft (colW);
+    group.removeFromLeft (6);
+    auto jogArea = group.removeFromLeft (jd);
+    group.removeFromLeft (6);
+    auto sq = group;
+    const int bd = juce::jmin (colW, (cp.getHeight() - 8) / 3);
+    play.setBounds (cp.removeFromBottom (bd).withSizeKeepingCentre (bd, bd));
+    cp.removeFromBottom (8);
+    cue.setBounds (cp.removeFromBottom (bd).withSizeKeepingCentre (bd, bd));
+    jog.setBounds (jogArea.withSizeKeepingCentre (jd, jd));
+    const int sh = 20;
+    slip.setBounds (sq.removeFromTop (sh));
+    sq.removeFromTop (6);
+    quantize.setBounds (sq.removeFromTop (sh));
+    keyLock.setBounds (sq.removeFromBottom (sh));
+    inner (body, 10);
+
+    auto loopB = inner (body, 78);
+    inner (body, 10);
+    {
+        // A compact block, centred in the height next to the jog (never stretched).
+        const int rh = juce::jlimit (18, 26, (loopB.getHeight() - 2 * 6) / 3);
+        auto lb = loopB.withSizeKeepingCentre (loopB.getWidth(), juce::jmin (loopB.getHeight(), 3 * rh + 3 * 6 + 20));
+        auto top = lb.removeFromTop (rh + 6);
+        lb.removeFromTop (6);
+        auto arrows = lb.removeFromTop (rh);
+        auto modes = lb.removeFromBottom (juce::jmin (20, lb.getHeight()));
+        if (rbManual)
+        {
+            loopIn.setBounds (top.removeFromLeft (top.getWidth() / 2 - 1));
+            loopOut.setBounds (top.withTrimmedLeft (2));
+        }
+        else
+            loopToggle.setBounds (top);
+        loopHalf.setBounds (arrows.removeFromLeft (arrows.getWidth() / 2 - 1));
+        loopDouble.setBounds (arrows.withTrimmedLeft (2));
+        auBtn.setBounds (modes.removeFromLeft (modes.getWidth() / 2 - 1));
+        maBtn.setBounds (modes.withTrimmedLeft (2));
+    }
+
+    auto pageRow = body.removeFromBottom (22);
+    body.removeFromBottom (4);
+    padPageBtn.tint = Theme::get().deckColour (deck.getIndex());
+    const int pageW = juce::jmin (120, pageRow.getWidth());
+    padPageBtn.setBounds (left ? pageRow.withWidth (pageW) : pageRow.withTrimmedLeft (pageRow.getWidth() - pageW));
+    const int pw = (body.getWidth() - 3) / 2, ph = juce::jmin (48, (body.getHeight() - 3 * 3) / 4);
+    body = body.withSizeKeepingCentre (body.getWidth(), ph * 4 + 9);
+    for (int p = 0; p < 8; ++p)
+        pads[(size_t) p]->setBounds (body.getX() + (p / 4) * (pw + 3), body.getY() + (p % 4) * (ph + 3), pw, ph);
+    loopToggle.setIcon (Icon::none);
+
+    showOnly ({ &sync, &masterBtn, &keySyncBtn, &keyDown, &keyUp, &overview, &pitch, &play, &cue, &jog, &slip, &quantize, &keyLock,
+                rbManual ? (juce::Component*) &loopIn : (juce::Component*) &loopToggle, rbManual ? (juce::Component*) &loopOut : (juce::Component*) &loopToggle,
+                &loopHalf, &loopDouble, &auBtn, &maBtn, &padPageBtn }, true);
+    localWaveform.setVisible (false);
+    refreshSkin();
+}
+
+void DeckView::layoutSerato (juce::Rectangle<int> r)
+{
+    // As Serato DJ Pro's deck (2 decks, Extended): from the outside in,
+    //   deck numbers · pitch (− + R)  |  title strip (title, artist, Edit Grid, BPM and time, key ‹ ♫ ›) over the overview
+    //   pad modes · eight pads (two rows) · OFF SYNC |◀ ▶ over the loop sizes  |  the platter
+    // Deck 2 mirrors it, the platter next to the centre.
+    const bool left = index % 2 == 0;
+    auto outer = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromLeft (w) : a.removeFromRight (w); };
+    auto inner = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromRight (w) : a.removeFromLeft (w); };
+
+    const int pd = juce::jlimit (80, 250, juce::jmin (r.getHeight(), r.getWidth() / 4));
+    auto plat = inner (r, pd);
+    inner (r, 8);
+    jog.setBounds (plat.withSizeKeepingCentre (pd, pd));
+    {
+        const auto j = jog.getBounds();
+        slip.setBounds (j.getX(), j.getY(), 30, 14);
+        gridBtn.setBounds (j.getRight() - 18, j.getY(), 18, 18);
+        censorBtn.setBounds (j.getX(), j.getBottom() - 18, 20, 18);
+        ejectBtn.setBounds (j.getRight() - 18, j.getBottom() - 18, 18, 18);
+    }
+
+    auto numCol = outer (r, 30);
+    outer (r, 6);
+    deckPick[0].setBounds (numCol.removeFromTop (22));
+    numCol.removeFromTop (2);
+    deckPick[1].setBounds (numCol.removeFromTop (18));
+    numCol.removeFromTop (6);
+    vinylBtn.setBounds (numCol.removeFromTop (14).expanded (6, 0).withX (numCol.getX() - (left ? 0 : 12)));
+    numCol.removeFromTop (6);
+    bendDown.setBounds (numCol.removeFromTop (16));
+    numCol.removeFromTop (2);
+    bendUp.setBounds (numCol.removeFromTop (16));
+    numCol.removeFromTop (3);
+    pitchBack.setBounds (numCol.removeFromBottom (16));
+    numCol.removeFromBottom (3);
+    pitch.setBounds (numCol.reduced (5, 0));
+
+    auto strip = r.removeFromTop (juce::jlimit (44, 70, r.getHeight() * 38 / 100));
+    r.removeFromTop (6);
+    headerArea = strip;
+    skinBlock = strip;
+    overview.setBounds (strip.removeFromBottom (juce::jmax (12, strip.getHeight() * 32 / 100)).reduced (2, 1));
+    auto keyBox = strip.removeFromRight (72).reduced (2);
+    skinKey = keyBox.removeFromTop (keyBox.getHeight() / 2);
+    keyDown.setBounds (keyBox.removeFromLeft (20));
+    keyUp.setBounds (keyBox.removeFromRight (20));
+    keySyncBtn.setBounds (keyBox.reduced (2, 0));
+    strip.removeFromRight (4);
+    skinBpm = strip.removeFromRight (72);
+    editGridBtn.setBounds (strip.removeFromRight (64).removeFromBottom (16));
+    skinTitle = strip.reduced (6, 2);
+
+    auto icons = outer (r, 18);
+    outer (r, 4);
+    for (int k = 0; k < 4; ++k)
+    {
+        padModeBtns[(size_t) k].setBounds (icons.removeFromTop (18));
+        icons.removeFromTop (3);
+    }
+    auto ctrl = inner (r, juce::jlimit (150, 230, r.getWidth() * 40 / 100));
+    inner (r, 6);
+    // Pads and controls are a short block under the title strip, like Serato (not stretched).
+    const int ph = juce::jlimit (18, 44, (r.getHeight() - 3) / 2), pw = (r.getWidth() - 3 * 3) / 4;
+    for (int p = 0; p < 8; ++p)
+        pads[(size_t) p]->setBounds (r.getX() + (p % 4) * (pw + 3), r.getY() + (p / 4) * (ph + 3), pw, ph);
+    ctrl = ctrl.withHeight (juce::jmin (ctrl.getHeight(), 24 + 6 + 2 * 22 + 3));
+
+    auto top = ctrl.removeFromTop (juce::jmin (24, ctrl.getHeight() / 3));
+    ctrl.removeFromTop (6);
+    syncOffBtn.setBounds (top.removeFromLeft (30));
+    top.removeFromLeft (2);
+    const int tw = (top.getWidth() - 8) / 3;
+    sync.setBounds (top.removeFromLeft (tw + 8));
+    top.removeFromLeft (6);
+    toStartBtn.setBounds (top.removeFromLeft (top.getWidth() / 3));
+    top.removeFromLeft (2);
+    play.setBounds (top);
+    loopHalf.setBounds (ctrl.removeFromLeft (16));
+    loopDouble.setBounds (ctrl.removeFromRight (16));
+    ctrl.reduce (2, 0);
+    const int lh = (ctrl.getHeight() - 3) / 2, lw = (ctrl.getWidth() - 3 * 3) / 4;
+    for (int k = 0; k < 8; ++k)
+        loopSizeBtns[(size_t) k].setBounds (ctrl.getX() + (k % 4) * (lw + 3), ctrl.getY() + (k / 4) * (lh + 3), lw, lh);
+
+    std::vector<juce::Component*> list { &jog, &slip, &gridBtn, &censorBtn, &ejectBtn, &deckPick[0], &deckPick[1], &vinylBtn, &bendDown, &bendUp,
+                                         &pitchBack, &pitch, &overview, &keyDown, &keyUp, &keySyncBtn, &editGridBtn, &syncOffBtn, &sync,
+                                         &toStartBtn, &play, &loopHalf, &loopDouble };
+    for (auto& b : padModeBtns) list.push_back (&b);
+    for (auto& b : loopSizeBtns) list.push_back (&b);
+    for (auto* c : list) c->setVisible (true);
+    showOnly ({}, true);
+    for (auto* c : list) c->setVisible (true);
+    keySyncBtn.setIcon (Icon::music);
+    keySyncBtn.setButtonText ({});
+    localWaveform.setVisible (false);
+    refreshSkin();
+}
+
+void DeckView::refreshSkin()
+{
+    if (skin == Skin::none) return;
+    masterBtn.setToggleState (engine.masterDeck.load() == index, juce::dontSendNotification);
+    activeBtn.setToggleState (deck.isLoopActive(), juce::dontSendNotification);
+    auBtn.setToggleState (! rbManual, juce::dontSendNotification);
+    maBtn.setToggleState (rbManual, juce::dontSendNotification);
+    const int shownSizes = skin == Skin::traktor ? 3 : skin == Skin::serato ? 8 : 0;
+    for (int k = 0; k < shownSizes; ++k)
+    {
+        const int i = juce::jlimit (0, (int) skinLoopSizes.size() - 1, loopFirst + k);
+        const double size = skinLoopSizes[(size_t) i];
+        auto& b = loopSizeBtns[(size_t) k];
+        const auto text = loopSizeLabel (size);
+        if (b.getButtonText() != text) b.setButtonText (text);
+        b.setToggleState (deck.isLoopActive() && std::abs (deck.getLoopBeats() - size) < 1.0e-6, juce::dontSendNotification);
+        b.setEnabled (deck.hasTrack());
+    }
+    const PadMode modes[4] = { PadMode::hotCue, PadMode::savedLoop, PadMode::roll, PadMode::sampler };
+    for (int k = 0; k < 4; ++k) padModeBtns[(size_t) k].setToggleState (padMode == modes[k], juce::dontSendNotification);
+    for (auto* b : { &cupBtn, &toStartBtn, &keySyncBtn, &keyDown, &keyUp, &editGridBtn, &activeBtn })
+        b->setEnabled (deck.hasTrack());
+    if (! skinPhase.isEmpty()) repaint (skinPhase);
+    if (! skinKey.isEmpty()) repaint (skinKey);
+}
+
+void DeckView::paintSkin (juce::Graphics& g)
+{
+    const auto deckCol = Theme::get().deckColour (index);
+    const auto track = deck.getTrack();
+    const double pos = deck.getPosition(), len = deck.getLength();
+    const double bpm = deck.getEffectiveBpm();
+    const bool loading = engine.isLoading (index);
+    juce::String title, artist, album;
+    if (loading) title = engine.isAnalysingOnLoad (index) ? "Cargando y analizando…"_u : "Cargando…"_u;
+    else if (track != nullptr)
+    {
+        title = track->meta.title.isNotEmpty() ? track->meta.title : track->file.getFileNameWithoutExtension();
+        artist = track->meta.artist;
+        album = track->file.getParentDirectory().getFileName();
+    }
+    auto cover = [&] (juce::Rectangle<int> a)
+    {
+        if (a.isEmpty()) return;
+        g.setColour (colour (Col::bgRaised));
+        g.fillRoundedRectangle (a.toFloat(), 3.0f);
+        Icons::draw (g, Icon::music, a.toFloat().withSizeKeepingCentre (a.getWidth() * 0.45f, a.getHeight() * 0.45f), colour (Col::textTertiary));
+    };
+    const auto pct = deck.getPitch() * 100.0;
+    const auto pctText = (pct >= 0 ? "+" : "") + juce::String (pct, 1) + "%";
+
+    if (skin == Skin::traktor)
+    {
+        cover (skinArt);
+        auto t = skinTitle.toFloat();
+        Text::draw (g, track != nullptr || loading ? title : juce::String ("Vacío"_u), t.removeFromTop (t.getHeight() * 0.42f),
+                    font (Type::deckTitle, Weight::semibold), colour (track != nullptr ? Col::textPrimary : Col::textDisabled));
+        Text::draw (g, artist, t.removeFromTop (t.getHeight() / 2), font (Type::label), colour (Col::textSecondary));
+        Text::draw (g, album, t, font (Type::label), colour (Col::textTertiary));
+        if (track != nullptr)
+        {
+            auto tm = skinTime.toFloat();
+            Text::drawTabular (g, "-" + formatTime (len - pos, false), tm.removeFromTop (tm.getHeight() * 0.42f), font (Type::title, Weight::medium),
+                               colour (Col::textPrimary), juce::Justification::centredRight);
+            Text::drawTabular (g, formatTime (pos, false), tm.removeFromTop (tm.getHeight() / 2), font (Type::label), colour (Col::textSecondary),
+                               juce::Justification::centredRight);
+            auto b = skinBpm.toFloat();
+            Text::drawTabular (g, juce::String (bpm, 2), b.removeFromTop (b.getHeight() * 0.42f), font (Type::title, Weight::semibold),
+                               colour (Col::textPrimary), juce::Justification::centredRight);
+            Text::drawTabular (g, pctText, b.removeFromTop (b.getHeight() / 2), font (Type::label), colour (Col::textSecondary), juce::Justification::centredRight);
+            if (track->grid().isValid())
+                Text::drawTabular (g, juce::String (track->grid().bpm, 2), b, font (Type::label), colour (Col::textTertiary), juce::Justification::centredRight);
+        }
+        Text::draw (g, juce::String::charToString ((juce::juce_wchar) ('A' + index)), skinLetter.toFloat().removeFromTop (30.0f),
+                    font (Type::display, Weight::bold), deckCol, juce::Justification::centredRight);
+        // Phase meter: how far this deck's beat is from the other deck's (centre = in phase).
+        if (! skinPhase.isEmpty())
+        {
+            const auto a = skinPhase.toFloat();
+            g.setColour (colour (Col::bgField));
+            g.fillRect (a);
+            g.setColour (colour (Col::textTertiary));
+            g.fillRect (a.getCentreX() - 0.5f, a.getY() - 2.0f, 1.0f, a.getHeight() + 4.0f);
+            const auto& other = engine.deck (engine.otherDeck (index));
+            const auto ot = other.getTrack();
+            if (track != nullptr && ot != nullptr && track->grid().isValid() && ot->grid().isValid() && deck.isPlaying() && other.isPlaying())
+            {
+                double d = track->grid().beatAt (pos) - ot->grid().beatAt (other.getPosition());
+                d -= std::floor (d + 0.5);
+                const float w = (float) d * a.getWidth();
+                g.setColour (deckCol);
+                g.fillRect (w >= 0 ? a.withX (a.getCentreX()).withWidth (juce::jmax (2.0f, w)) : a.withX (a.getCentreX() + w).withWidth (-w));
+            }
+        }
+        return;
+    }
+
+    if (skin == Skin::rekordbox)
+    {
+        Text::draw (g, juce::String (index + 1), skinNum.toFloat().removeFromTop (14.0f), font (Type::caption, Weight::bold), colour (Col::textPrimary));
+        cover (skinArt);
+        auto t = skinTitle.toFloat();
+        Text::draw (g, track != nullptr || loading ? title : juce::String ("Not Loaded."), t.removeFromTop (t.getHeight() * 0.5f),
+                    font (Type::deckTitle, Weight::bold), colour (track != nullptr ? Col::textPrimary : Col::textDisabled));
+        if (track != nullptr)
+        {
+            auto line = t;
+            auto timeArea = line.removeFromRight (juce::jmin (150.0f, line.getWidth() * 0.45f));
+            Text::drawTabular (g, formatTime (pos), timeArea.removeFromRight (timeArea.getWidth() * 0.45f), font (Type::body), colour (Col::textTertiary),
+                               juce::Justification::centredRight);
+            Text::drawTabular (g, "-" + formatTime (len - pos), timeArea, font (Type::body, Weight::medium), colour (Col::textPrimary),
+                               juce::Justification::centredRight);
+            auto a = line.removeFromLeft (line.getWidth() * 0.55f);
+            Text::draw (g, artist, a, font (Type::body), colour (Col::textSecondary));
+            Text::drawTabular (g, bpm > 0 ? juce::String (bpm, 2) : juce::String ("--.--"), line, font (Type::body, Weight::medium), colour (Col::textPrimary));
+        }
+        const int shift = deck.getKeyShift();
+        Text::drawTabular (g, shift == 0 ? juce::String ("±0"_u) : (shift > 0 ? "+" : "") + juce::String (shift), skinKey.toFloat(),
+                           font (Type::label, Weight::bold), colour (shift == 0 ? Col::textPrimary : Col::cue), juce::Justification::centred);
+        return;
+    }
+
+    // Serato: the title strip on black, BPM and time on the right, the key in its box.
+    {
+        g.setColour (juce::Colours::black);
+        g.fillRect (skinBlock);
+        auto t = skinTitle.toFloat();
+        Text::draw (g, track != nullptr || loading ? title : juce::String ("Drag Song Here"), t.removeFromTop (t.getHeight() * 0.58f),
+                    font (Type::deckTitle, Weight::medium), colour (track != nullptr ? Col::textPrimary : Col::textDisabled));
+        Text::draw (g, artist, t, font (Type::label), colour (Col::textSecondary));
+        if (track != nullptr)
+        {
+            auto b = skinBpm.toFloat().reduced (0.0f, 2.0f);
+            Text::drawTabular (g, bpm > 0 ? juce::String (juce::roundToInt (bpm)) : juce::String ("--"), b.removeFromTop (b.getHeight() * 0.5f),
+                               font (Type::body, Weight::semibold), colour (Col::textPrimary), juce::Justification::centredRight);
+            Text::drawTabular (g, formatTime (len - pos), b, font (Type::body, Weight::semibold), colour (Col::textPrimary), juce::Justification::centredRight);
+        }
+        const auto k = skinKey.toFloat();
+        g.setColour (colour (Col::bgRaised));
+        g.fillRoundedRectangle (k, 2.0f);
+        const auto keyText = deck.getEffectiveKey();
+        Text::draw (g, keyText.isNotEmpty() ? keyText : juce::String ("—"_u), k, font (Type::body, Weight::semibold),
+                    keyText.isNotEmpty() ? juce::Colour (0xffd36ae6) : colour (Col::textDisabled), juce::Justification::centred);
+    }
+}
+
+//==============================================================================
+void JogWheel::paintRekordbox (juce::Graphics& g)
+{
+    // rekordbox: a white ring with the red playhead mark, the blue inner circle, the BPM in the middle and
+    // the pitch and its range under it.
+    auto b = getLocalBounds().toFloat();
+    const float d = juce::jmin (b.getWidth(), b.getHeight()) - 2.0f;
+    auto disc = juce::Rectangle<float> (d, d).withCentre (b.getCentre());
+    const bool has = deck.hasTrack();
+    g.setColour (juce::Colour (0xff141414));
+    g.fillEllipse (disc);
+    const float ringW = juce::jmax (2.5f, d * 0.03f);
+    g.setColour (juce::Colours::white.withAlpha (has ? 0.95f : 0.35f));
+    g.drawEllipse (disc.reduced (ringW * 0.5f + 1.0f), ringW);
+    if (has)
+    {
+        const float a = (float) std::fmod (deck.getPosition() * (33.333 / 60.0), 1.0) * juce::MathConstants<float>::twoPi;
+        const auto c = disc.getCentre();
+        const float rr = disc.getWidth() * 0.5f - ringW - 1.0f;
+        const float s = juce::jmax (5.0f, d * 0.05f);
+        juce::Path mark;
+        mark.addRectangle (-s * 0.5f, -s * 0.5f, s, s);
+        g.setColour (juce::Colour (0xffe0303a));
+        g.fillPath (mark, juce::AffineTransform::rotation (juce::MathConstants<float>::pi * 0.25f + a).translated (c.x + std::sin (a) * rr, c.y - std::cos (a) * rr));
+    }
+    auto innerC = disc.reduced (d * 0.11f);
+    g.setColour (juce::Colour (0xff2f6fe0));
+    g.drawEllipse (innerC, juce::jmax (2.0f, d * 0.022f));
+    if (! has) return;
+    const double bpm = deck.getEffectiveBpm();
+    auto text = innerC.reduced (innerC.getWidth() * 0.12f);
+    auto top = text.removeFromTop (text.getHeight() * 0.58f);
+    const auto whole = bpm > 0 ? juce::String ((int) std::floor (bpm)) : juce::String ("--");
+    const auto frac = bpm > 0 ? "." + juce::String (juce::roundToInt ((bpm - std::floor (bpm)) * 100.0)).paddedLeft ('0', 2) : juce::String();
+    const auto bigF = font (d > 150.0f ? Type::display : Type::title, Weight::semibold);
+    const auto smallF = font (Type::label, Weight::semibold);
+    const float w1 = juce::GlyphArrangement::getStringWidth (bigF, whole), w2 = juce::GlyphArrangement::getStringWidth (smallF, frac);
+    auto line = top.withSizeKeepingCentre (w1 + w2 + 2.0f, top.getHeight());
+    Text::drawTabular (g, whole, line.removeFromLeft (w1 + 1.0f), bigF, juce::Colours::white, juce::Justification::bottomRight);
+    Text::drawTabular (g, frac, line, smallF, juce::Colours::white, juce::Justification::bottomLeft);
+    const auto pct = deck.getPitch() * 100.0;
+    auto low = text.removeFromTop (text.getHeight() * 0.5f);
+    const auto range = "±"_u + juce::String (juce::roundToInt (deck.getPitchRange() * 100.0));
+    auto l = low.withSizeKeepingCentre (juce::jmin (low.getWidth(), 90.0f), low.getHeight());
+    Text::drawTabular (g, juce::String (pct, 1) + "%", l.removeFromLeft (l.getWidth() * 0.55f), font (Type::caption, Weight::medium),
+                       juce::Colours::white.withAlpha (0.85f), juce::Justification::centredRight);
+    Text::drawTabular (g, " " + range, l, font (Type::caption, Weight::medium), juce::Colour (0xffe0303a), juce::Justification::centredLeft);
+}
+
+void JogWheel::paintSerato (juce::Graphics& g)
+{
+    // Serato: a white platter with the red mark turning, the BPM in blue, the pitch and range, elapsed and remaining.
+    auto b = getLocalBounds().toFloat();
+    const float d = juce::jmin (b.getWidth(), b.getHeight()) - 2.0f;
+    auto disc = juce::Rectangle<float> (d, d).withCentre (b.getCentre());
+    const bool has = deck.hasTrack();
+    g.setColour (juce::Colour (has ? 0xfff4f4f4 : 0xff5a5a5a));
+    g.fillEllipse (disc);
+    g.setColour (juce::Colour (0xff3a3a3a));
+    g.drawEllipse (disc.reduced (0.5f), 1.0f);
+    const auto c = disc.getCentre();
+    if (has)
+    {
+        const float a = (float) std::fmod (deck.getPosition() * (33.333 / 60.0), 1.0) * juce::MathConstants<float>::twoPi;
+        const float rOut = d * 0.5f - 2.0f, w = juce::jmax (4.0f, d * 0.07f);
+        juce::Path needle;
+        needle.addRoundedRectangle (-w * 0.5f, -rOut, w, rOut * 0.9f, w * 0.3f);
+        g.setColour (juce::Colour (0xffc8262b).withAlpha (0.9f));
+        g.fillPath (needle, juce::AffineTransform::rotation (a).translated (c.x, c.y));
+    }
+    g.setColour (juce::Colour (0xffa0a0a0));
+    g.fillEllipse (juce::Rectangle<float> (d * 0.14f, d * 0.14f).withCentre (c));
+    if (! has) return;
+    const auto dark = juce::Colour (0xff111111);
+    const double bpm = deck.getEffectiveBpm();
+    auto area = disc.reduced (d * 0.16f);
+    auto top = area.removeFromTop (area.getHeight() * 0.32f);
+    Text::drawTabular (g, bpm > 0 ? juce::String (bpm, 1) : juce::String ("--"), top, font (d > 150.0f ? Type::display : Type::title, Weight::semibold),
+                       juce::Colour (0xff2f7fd8), juce::Justification::centredBottom);
+    auto mid = area.removeFromTop (area.getHeight() * 0.3f);
+    const auto pct = deck.getPitch() * 100.0;
+    Text::drawTabular (g, (pct >= 0 ? "+" : "") + juce::String (pct, 1) + "%", mid.removeFromLeft (mid.getWidth() * 0.4f), font (Type::caption, Weight::semibold),
+                       dark, juce::Justification::centredLeft);
+    Text::drawTabular (g, "±"_u + juce::String (juce::roundToInt (deck.getPitchRange() * 100.0)), mid.removeFromRight (mid.getWidth() * 0.5f),
+                       font (Type::caption, Weight::semibold), dark, juce::Justification::centredRight);
+    const double pos = deck.getPosition(), len = deck.getLength();
+    const auto timeF = font (d > 150.0f ? Type::body : Type::caption, Weight::semibold);
+    Text::drawTabular (g, formatTime (pos), area.removeFromTop (area.getHeight() * 0.5f), timeF, dark, juce::Justification::centred);
+    Text::drawTabular (g, formatTime (len - pos), area, timeF, dark, juce::Justification::centredTop);
 }
 
 } // namespace om

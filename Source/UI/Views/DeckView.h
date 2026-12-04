@@ -17,6 +17,8 @@ public:
     void refresh();
     /** VIDEO on: the platter becomes the deck's picture (dragging it still scratches). */
     void setVideo (const VideoMixer* v)            { if (v != video) { video = v; repaint(); } }
+    /** How the platter is drawn: 0 OpenMix, 1 rekordbox (BPM in the middle), 2 Serato (white, BPM, pitch, times). */
+    void setFace (int f)                           { if (f != face) { face = f; repaint(); } }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -25,6 +27,9 @@ public:
 private:
     float angleAt (juce::Point<float>) const;
     void paintVideo (juce::Graphics&);
+    void paintRekordbox (juce::Graphics&);
+    void paintSerato (juce::Graphics&);
+    int face = 0;
     Deck& deck;
     const VideoMixer* video = nullptr;
     float lastX = 0.0f;
@@ -94,6 +99,8 @@ public:
     int padLed (int pad) const;
     juce::Colour padColour (int pad, int level) const;
     bool isPadPage (int page) const { return (int) padMode == page; }
+    /** VirtualDJ view: the deck's three effects as FX rows inside the deck (instead of the effects row). */
+    void setDeckFx (bool on)                       { if (on != deckFxRows) { deckFxRows = on; resized(); repaint(); } }
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -197,6 +204,51 @@ private:
     // Painted header regions
     juce::Rectangle<int> keyArea;
     juce::Rectangle<int> headerArea, infoArea, loopLabelArea, pitchValueArea, padArea, bodyArea;
+
+    // VirtualDJ view: the deck as in VirtualDJ (FX · EXTRA over PADS · LOOP on the outside; platter,
+    // pitch and CUE / PLAY / SYNC on the mixer side).
+    bool deckFxRows = false, vdjLayout = false;
+    void layoutVirtualDj (juce::Rectangle<int> body);
+    struct FxRow
+    {
+        Button type { "ECHO" };                    // clic: effect on / off
+        Button arrow { {}, Icon::chevronDown };     // the list of effects
+        Fader level { false };
+        Button edit { {}, Icon::settings, Button::Style::ghost };
+        int lastType = -1;
+    };
+    std::array<FxRow, 3> fxRows;
+    void showFxEditor (int slot);
+    std::vector<std::pair<juce::Rectangle<int>, juce::String>> sideLabels;   // FX, EXTRA, PADS, LOOP strips
+    juce::Rectangle<int> loopBarArea, deckTab, pitchFrame;
+    Button ejectBtn { {}, Icon::eject, Button::Style::ghost }, stopBtn { {}, Icon::stop, Button::Style::ghost };
+    Button pitchBack { {}, Icon::chevronRight, Button::Style::ghost };   // the arrow by the pitch: back to 0 % gradually
+    void showDeckOptions();                         // the gear: pitch range, grid editor
+    Fader userSlider { false };                    // EXTRA's slider: the key (tonalidad)
+    int vdjSplitY = -1;
+
+    // Traktor, rekordbox and Serato views: each program's deck, control by control (see layoutSkin).
+    enum class Skin { none, traktor, rekordbox, serato };
+    Skin skin = Skin::none;
+    int shownLook = -1;                             // 0 OpenMix, 1 VirtualDJ, 2 Traktor, 3 rekordbox, 4 Serato
+    void applyLook (int look);
+    void layoutTraktor (juce::Rectangle<int>);
+    void layoutRekordbox (juce::Rectangle<int>);
+    void layoutSerato (juce::Rectangle<int>);
+    void paintSkin (juce::Graphics&);
+    void refreshSkin();
+    void setLoopSize (double beats);
+    void showOnly (std::initializer_list<juce::Component*>, bool withPads);
+    Button masterBtn { "MASTER" }, cupBtn { "CUP" }, keySyncBtn { "KEY SYNC" }, syncOffBtn { "OFF" };
+    Button toStartBtn { {}, Icon::chevronLeft, Button::Style::ghost };   // back to the start of the track
+    Button advBtn { {}, Icon::chevronDown, Button::Style::ghost };       // Traktor: the pads under the deck
+    Button keyDown { {}, Icon::chevronLeft, Button::Style::ghost }, keyUp { {}, Icon::chevronRight, Button::Style::ghost };
+    Button auBtn { "AU" }, maBtn { "MA" }, activeBtn { "ACTIVE" }, editGridBtn { "Edit Grid", Icon::none, Button::Style::ghost };
+    std::array<Button, 8> loopSizeBtns;             // Serato: eight sizes; Traktor: three
+    std::array<Button, 4> padModeBtns;              // Serato: cue points, saved loops, roll, sampler
+    int loopFirst = 0;                              // first size shown (index in skinLoopSizes)
+    bool skinPadsOpen = false, rbManual = false;
+    juce::Rectangle<int> skinArt, skinTitle, skinTime, skinBpm, skinLetter, skinKey, skinPhase, skinNum, skinLoopBox, skinBlock;
 
     // Repaint gating for header text
     juce::String lastHeaderKey;

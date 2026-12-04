@@ -259,6 +259,7 @@ private:
     std::array<juce::int64, numDecks> playingSince {};
     std::array<double, numDecks> phaseOffset {};      // DJ's manual phase correction to hold (beats)
     std::array<bool, numDecks> wasNudging {};         // nudge, loop or roll in progress: phase re-held after it
+    std::array<bool, numDecks> catchingUp {};       // SYNC pressed on a deck on air: the beat is being dragged into place
     juce::int64 syncClock = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)

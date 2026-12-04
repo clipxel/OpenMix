@@ -233,6 +233,221 @@ MixerView::MixerView (AudioEngine& e) : engine (e)
         addAndMakeVisible (c);
 }
 
+void MixerView::setVdjVisibility (bool vdj)
+{
+    if (! vdjInit)
+    {
+        vdjInit = true;
+        for (int t = 0; t < 4; ++t)
+        {
+            vdjTabs[(size_t) t].setTextType (Type::micro, Weight::bold);
+            vdjTabs[(size_t) t].onClick = [this, t] { vdjTab = t; resized(); repaint(); };
+            addChildComponent (vdjTabs[(size_t) t]);
+        }
+        for (int s2 = 0; s2 < 2; ++s2)
+        {
+            auto& e = eqMenuBtn[(size_t) s2];
+            e.setIcon (Icon::chevronDown);
+            e.setTooltip ("Ecualizador: frecuencias (HIGH · MID · LOW) o stems (HIHAT · MEL/VOZ · KICK)"_u);
+            e.onClick = [this, s2] { showEqMenu (s2); };
+            addChildComponent (e);
+            auto& c = colorMenuBtn[(size_t) s2];
+            c.setIcon (Icon::chevronDown);
+            c.setTooltip ("Elegir el efecto de la perilla de filtro de este canal"_u);
+            c.onClick = [this, s2] { showColorMenu (s2); };
+            addChildComponent (c);
+        }
+        videoTabBtn.setTextType (Type::caption, Weight::bold);
+        videoTabBtn.onClick = [this] { if (onToggleVideo) onToggleVideo(); };
+        addChildComponent (videoTabBtn);
+    }
+    vdjShown = vdj;
+    for (auto& t : vdjTabs) t.setVisible (vdj);
+    for (int s2 = 0; s2 < 2; ++s2)
+    {
+        eqMenuBtn[(size_t) s2].setVisible (vdj && vdjTab == 0);
+        colorMenuBtn[(size_t) s2].setVisible (vdj && vdjTab == 0);
+    }
+    videoTabBtn.setVisible (vdj && vdjTab == 1);
+    for (int t = 0; t < 4; ++t) vdjTabs[(size_t) t].setToggleState (t == vdjTab, juce::dontSendNotification);
+
+    // The OpenMix mixer's own parts: hidden in VirtualDJ's (they live in its tabs).
+    const bool master = ! vdj || vdjTab == 3, scratch = ! vdj || vdjTab == 2;
+    for (auto* c : std::initializer_list<juce::Component*> { &masterKnob, &limBtn, &masterMeter, &cueMix, &phones })
+        c->setVisible (master);
+    curve.setVisible (scratch);
+    for (auto& b : colorBtns) b->setVisible (! vdj);
+    colorParam.setVisible (! vdj);
+    if (vdj) eqModeBtn.setVisible (false);
+    crossfader.setVisible (true);
+    for (auto& sp : strips)
+    {
+        const bool on = engine.isVisible (sp->index);
+        for (auto* c : std::initializer_list<juce::Component*> { &sp->trim, &sp->hi, &sp->mid, &sp->low, &sp->color, &sp->cue, &sp->fader, &sp->meter })
+            c->setVisible (on && (! vdj || vdjTab == 0));
+        sp->assign.setVisible (on && scratch);
+    }
+    if (! vdj)
+        for (auto& sp : strips)
+        {
+            sp->trim.setLabel ({}); sp->hi.setLabel ({}); sp->mid.setLabel ({}); sp->low.setLabel ({});
+            sp->color.setLabel ("COLOR");
+        }
+    vdjLabelKey.clear();
+}
+
+void MixerView::updateVdjLabels()
+{
+    const bool stems = engine.stemEq.load();
+    juce::String key (stems ? "s" : "f");
+    for (auto& sp : strips) key << sp->index << ":" << engine.channel (sp->index).colorType.load() << (int) engine.channel (sp->index).colorOn.load();
+    if (key == vdjLabelKey) return;
+    vdjLabelKey = key;
+    for (auto& sp : strips)
+    {
+        sp->trim.setLabel ("GAIN");
+        sp->hi.setLabel (stems ? "HIHAT" : "HIGH");
+        sp->mid.setLabel (stems ? "MEL/VOZ" : "MID");
+        sp->low.setLabel (stems ? "KICK" : "LOW");
+        const auto& ch = engine.channel (sp->index);
+        const auto c = (ChannelStrip::Color) ch.colorType.load();
+        sp->color.setLabel (! ch.colorOn.load() || c == ChannelStrip::Color::filter ? juce::String ("FILTRO") : ChannelStrip::colorName (c));
+    }
+}
+
+void MixerView::showEqMenu (int s2)
+{
+    juce::PopupMenu m;
+    const bool stems = engine.stemEq.load();
+    auto set = [this] (bool on) { if (engine.stemEq.load() != on) { engine.setStemEq (on); if (onStemEqChanged) onStemEqChanged(); } };
+    m.addItem ("Frecuencias (HIGH · MID · LOW)"_u, true, ! stems, [set] { set (false); });
+    m.addItem ("Stems (HIHAT · MEL/VOZ · KICK)"_u, true, stems, [set] { set (true); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&eqMenuBtn[(size_t) s2]));
+}
+
+void MixerView::showColorMenu (int s2)
+{
+    auto& ch = engine.channel (side (s2).index);
+    juce::PopupMenu m;
+    using C = ChannelStrip::Color;
+    for (auto c : { C::filter, C::space, C::dubEcho, C::sweep, C::noise, C::crush })
+        m.addItem (c == C::filter ? juce::String ("FILTRO") : ChannelStrip::colorName (c), true,
+                   ch.colorOn.load() && ch.colorType.load() == (int) c, [&ch, c] { ch.colorType = (int) c; ch.colorOn = true; });
+    m.addSeparator();
+    m.addItem ("Ajustar parámetro…"_u, [this, s2, &ch]
+    {
+        // The effect's PARAMETER for this channel, in a small dial under the arrow.
+        struct ParamBox : juce::Component
+        {
+            explicit ParamBox (ChannelStrip& c) : chan (c)
+            {
+                knob.setRange (0.0, 1.0);
+                knob.setDefault (0.5);
+                knob.setAlwaysShowValue (true);
+                knob.formatter = [] (double v) { return juce::String ((int) std::round (v * 100)) + "%"; };
+                knob.bind ({ [this] { return (double) chan.colorParam.load(); }, [this] (double v) { chan.colorParam = (float) v; } });
+                knob.syncFromEngine();
+                addAndMakeVisible (knob);
+                setSize (96, 96);
+            }
+            void resized() override { knob.setBounds (getLocalBounds().reduced (6)); }
+            ChannelStrip& chan;
+            Knob knob { "PARAMETER", false };
+        };
+        juce::CallOutBox::launchAsynchronously (std::make_unique<ParamBox> (ch), colorMenuBtn[(size_t) s2].getScreenBounds(), nullptr);
+    });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&colorMenuBtn[(size_t) s2]));
+}
+
+void MixerView::layoutVirtualDj()
+{
+    auto r = getLocalBounds().reduced (6, 4);
+    vdjTabRow = r.removeFromTop (20);
+    {
+        auto t = vdjTabRow;
+        const int w = t.getWidth() / 4;
+        for (int i = 0; i < 4; ++i) vdjTabs[(size_t) i].setBounds (i == 3 ? t : t.removeFromLeft (w));
+    }
+    r.removeFromTop (8);
+    // The crossfader in its box at the bottom.
+    auto xfRow = r.removeFromBottom (34);
+    r.removeFromBottom (8);
+    const int outerW = r.getWidth() * 27 / 100, innerW = r.getWidth() * 21 / 100;
+    vdjCentre = r.withTrimmedLeft (outerW).withTrimmedRight (outerW);
+    // As wide as the centre panel, under it.
+    vdjXfBox = xfRow.withX (vdjCentre.getX()).withWidth (vdjCentre.getWidth());
+    crossfader.setBounds (vdjXfBox.reduced (10, 5));
+    if (vdjTab == 0)
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& s2 = side (i);
+            auto outer = i == 0 ? r.removeFromLeft (outerW) : r.removeFromRight (outerW);
+            const int kh = juce::jlimit (30, 52, outer.getHeight() / 4);
+            const int rowH = outer.getHeight() / 4;
+            for (auto* k : { &s2.hi, &s2.mid, &s2.low, &s2.color })
+            {
+                k->setLabelPosition (Knob::LabelPosition::below);
+                // Same width for all four, centred in the column; the ▾ arrows sit in the side margin.
+                k->setBounds (outer.removeFromTop (rowH).withSizeKeepingCentre (outer.getWidth(), kh).reduced (12, 0));
+            }
+            // ▾ beside the first EQ knob and beside the filter, on the inner side.
+            auto arrowAt = [i] (const Knob& k) { return juce::Rectangle<int> (i == 0 ? k.getRight() : k.getX() - 12, k.getY() + 2, 12, 12); };
+            eqMenuBtn[(size_t) i].setBounds (arrowAt (s2.hi));
+            colorMenuBtn[(size_t) i].setBounds (arrowAt (s2.color));
+
+            auto inner = i == 0 ? r.removeFromLeft (innerW) : r.removeFromRight (innerW);
+            inner.reduce (2, 4);
+            s2.trim.setLabelPosition (Knob::LabelPosition::below);
+            s2.trim.setBounds (inner.removeFromTop (kh));
+            inner.removeFromTop (4);
+            auto cueRow = inner.removeFromBottom (24);
+            s2.cue.setBounds (cueRow.withSizeKeepingCentre (juce::jmin (40, cueRow.getWidth()), 22));
+            inner.removeFromBottom (6);
+            s2.fader.setBounds (inner.withSizeKeepingCentre (Size::faderWidth, inner.getHeight()));
+        }
+        // The two channel meters side by side in the middle.
+        auto mid = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), 22), r.getHeight());
+        const auto& f = side (0).fader.getBounds();
+        mid = mid.withY (f.getY()).withHeight (f.getHeight());
+        side (0).meter.setBounds (mid.removeFromLeft (mid.getWidth() / 2 - 1).reduced (1, 2));
+        side (1).meter.setBounds (mid.withTrimmedLeft (2).reduced (1, 2));
+    }
+    else if (vdjTab == 1)
+    {
+        videoTabBtn.setBounds (vdjCentre.withSizeKeepingCentre (juce::jmin (160, getWidth() - 20), 32).withY (r.getY() + 20));
+    }
+    else if (vdjTab == 2)
+    {
+        // Scratch: where each channel goes on the crossfader, and the crossfader curve.
+        auto a = r.reduced (4, 10);
+        auto rowA = a.removeFromTop (24);
+        side (0).assign.setBounds (rowA.removeFromLeft (rowA.getWidth() / 2 - 4));
+        side (1).assign.setBounds (rowA.withTrimmedLeft (8));
+        a.removeFromTop (16);
+        curve.setBounds (a.removeFromTop (24));
+    }
+    else
+    {
+        // MAESTRO: master level and its meter, the limiter, the headphones.
+        auto a = r.reduced (4, 4);
+        auto meterCol = a.removeFromRight (16);
+        masterMeter.setBounds (meterCol.reduced (2, 4));
+        a.removeFromRight (6);
+        const int kh = juce::jlimit (40, 60, a.getHeight() / 3);
+        auto top = a.removeFromTop (kh);
+        masterKnob.setBounds (top.removeFromLeft (top.getWidth() / 2));
+        limBtn.setBounds (top.withSizeKeepingCentre (juce::jmin (48, top.getWidth()), 20));
+        a.removeFromTop (10);
+        auto ph = a.removeFromTop (kh);
+        phones.setBounds (ph.removeFromLeft (ph.getWidth() / 2));
+        cueMix.setBounds (ph);
+        grArea = {};
+        clipLabelArea = {};
+    }
+    masterArea = colorArea = fxArea = logoArea = phonesArea = {};
+}
+
 void MixerView::setShowBeatFx (bool s)
 {
     wantBeatFx = s;
@@ -344,6 +559,7 @@ void MixerView::bindStrip (Strip& s)
 
 void MixerView::refresh()
 {
+    if (vdjShown) updateVdjLabels();
     const bool phonesOk = engine.hasHeadphoneOutput();
     if (shown != std::pair { engine.visibleDeck (0), engine.visibleDeck (1) })
     {
@@ -470,6 +686,14 @@ void MixerView::setCentreView (juce::Component* c)
 void MixerView::resized()
 {
     const ControlLayout::Scope controlLayout (*this, "mixer");
+    if (vdjStyle && centreView == nullptr)
+    {
+        setVdjVisibility (true);
+        updateVdjLabels();
+        layoutVirtualDj();
+        return;
+    }
+    if (vdjShown) setVdjVisibility (false);
     auto r = getLocalBounds().reduced (Space::sm, Space::sm);
 
     // BEAT FX column on the right, full height (as on the mixer). A mixer panel too narrow for it
@@ -716,6 +940,29 @@ void MixerView::resized()
 void MixerView::paint (juce::Graphics& g)
 {
     g.fillAll (colour (Col::bgRaised));
+    if (vdjShown)
+    {
+        // VirtualDJ's mixer: the tab row, the darker centre panel (GAIN, faders, meters) and the crossfader box.
+        g.setColour (colour (Col::bgPanel));
+        g.fillRoundedRectangle (vdjTabRow.toFloat(), 3.0f);
+        if (vdjTab == 0 && ! vdjCentre.isEmpty())
+        {
+            g.setColour (colour (Col::bgPanel).withAlpha (0.7f));
+            g.fillRoundedRectangle (vdjCentre.toFloat().reduced (0.0f, 0.0f), 4.0f);
+            g.setColour (colour (Col::line));
+            g.drawRoundedRectangle (vdjCentre.toFloat().reduced (0.5f), 4.0f, 1.0f);
+        }
+        g.setColour (colour (Col::line));
+        g.drawRoundedRectangle (vdjXfBox.toFloat().reduced (0.5f), 4.0f, 1.0f);
+        if (vdjTab == 2)
+        {
+            Text::caption (g, "CANAL EN EL CROSSFADER", side (0).assign.getBounds().translated (0, -14).withHeight (12).withWidth (getWidth()).toFloat(), colour (Col::textTertiary));
+            Text::caption (g, "CURVA DEL CROSSFADER", curve.getBounds().translated (0, -14).withHeight (12).toFloat(), colour (Col::textTertiary));
+        }
+        if (vdjTab == 3)
+            Text::caption (g, "MASTER · LIMITADOR · AURICULARES", vdjTabRow.translated (0, vdjTabRow.getHeight() + 2).toFloat(), colour (Col::textTertiary));
+        return;
+    }
     auto r = getLocalBounds().reduced (Space::sm, Space::sm);
 
     for (auto& sp : strips)

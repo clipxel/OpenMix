@@ -109,6 +109,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     libraryView.onAddToAutoMix = [this] (const std::vector<TrackPtr>& t) { automix.add (t); automixOpen = true; resized(); };
     topBar.onToggleAutoMix = [this] { automixOpen = ! automixOpen; resized(); };
     topBar.onToggleVideo = [this] { showVideo = ! showVideo; resized(); saveSettings(); };
+    mixer.onToggleVideo = topBar.onToggleVideo;
     videoMonitor.onSettingsChanged = [this] { if (settingsReady) saveSettings(); };
     videoMonitor.onActivityChanged = [this] { topBar.setVideoState (showVideo, videoMonitor.isOutputOpen()); };
     videoMixer.onClipsChanged = [this] { if (settingsReady) saveSettings(); };
@@ -516,10 +517,10 @@ void MainComponent::showViewMenu (juce::Component& button)
             });
     };
     menu.addSectionHeader ("Disposición"_u);
-    for (size_t i = 0; i < viewLayoutNames.size(); ++i)
+    for (const int i : viewLayoutMenuOrder)
     {
         const auto layout = (ViewLayout) i;
-        menu.addItem (viewLayoutNames[i], true, activeCustom < 0 && current.layout == layout,
+        menu.addItem (viewLayoutTitles[(size_t) i], true, activeCustom < 0 && current.layout == layout,
             [safe = juce::Component::SafePointer<MainComponent> (this), layout]
             {
                 if (auto* self = safe.getComponent())
@@ -1244,7 +1245,7 @@ void MainComponent::saveCustomDock()
 {
     auto* w = new juce::AlertWindow ("Guardar disposición"_u, "Nombre para esta disposición de paneles:"_u, juce::MessageBoxIconType::NoIcon);
     const auto suggestion = activeCustom >= 0 ? customDocks[(size_t) activeCustom].name
-                                              : juce::String (om::viewLayoutNames[(size_t) current.layout]) + " (mía)"_u;
+                                              : juce::String (om::viewLayoutTitles[(size_t) current.layout]) + " (mía)"_u;
     w->addTextEditor ("name", suggestion);
     w->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -1852,8 +1853,9 @@ om::DockLayout::Host MainComponent::dockHost()
     const bool nativeView = view == ViewLayout::openMix;
     const bool compact = getHeight() < 780;
     const bool clubEffects = nativeView && fxMode == 0;
-    const bool deckFxRow = showDeckFx && (! nativeView || fxMode == 1);
     const int width = getWidth();
+    // VirtualDJ: the effects are inside each deck (FX rows) when the decks are wide enough for them.
+    const bool deckFxRow = showDeckFx && (! nativeView || fxMode == 1) && ! (view == ViewLayout::virtualDj && width >= vdjDeckFxWidth);
     const int videoW = showVideo && showMixer ? juce::jlimit (0, 300, (width - 1100) / 2 + 150) : 0;
 
     om::DockLayout::Host h;
@@ -1878,7 +1880,7 @@ om::DockLayout::Host MainComponent::dockHost()
         {
             case om::PanelId::waveforms: return { 200, 2 * 34 + 1 + WaveformStrip::phaseBarHeight };
             case om::PanelId::deckLeft:
-            case om::PanelId::deckRight: return { 300, view == ViewLayout::traktor ? 330 : 400 };   // room for the platter
+            case om::PanelId::deckRight: return { 300, view == ViewLayout::traktor ? 330 : view == ViewLayout::virtualDj && width >= vdjDeckFxWidth ? 250 : 400 };   // room for the platter
             case om::PanelId::mixer:     return { (clubEffects ? 330 : 260) + videoW, 330 };
             case om::PanelId::deckFx:    return { 560, compact ? 56 : 60 };       // one effect per deck still readable
             case om::PanelId::library:   return { 320, compact ? 110 : 140 };
@@ -1937,10 +1939,11 @@ void MainComponent::resized()
     const auto view = current.layout;
     const bool nativeView = view == ViewLayout::openMix;
     const bool clubEffects = nativeView && fxMode == 0;
-    const bool deckWaves = view == ViewLayout::traktor;
     topBar.setFxModeVisible (nativeView);
     mixer.setShowBeatFx (clubEffects);
     mixer.setCentreView (showVideo ? &videoMonitor : nullptr);
+    mixer.setVirtualDjStyle (view == ViewLayout::virtualDj);
+    mixer.setVideoOn (showVideo);
     videoMonitor.setVideoMode (showVideo);
     for (auto* d : { &deckA, &deckB, &deckC, &deckD }) d->setVideoMode (showVideo);
     topBar.setVideoState (showVideo, videoMonitor.isOutputOpen());
@@ -2023,9 +2026,12 @@ void MainComponent::configureDeck (om::DeckView& d)
     const bool wantsJog = (view == ViewLayout::openMix && w >= (showVideo ? 340 : 360) && h >= (w < 440 ? 460 : 355))
                        || (view == ViewLayout::serato && w >= (showVideo ? 340 : 440))
                        || ((view == ViewLayout::virtualDj || view == ViewLayout::rekordbox) && w >= 370);
+    // VirtualDJ: the three effects inside the deck when the effects row is not shown.
+    const bool deckFx = view == ViewLayout::virtualDj && ! fxPanel.isVisible() && w >= 440;
     d.setDense (h < 360);
+    d.setDeckFx (deckFx);
     d.setViewLayout (view, view == ViewLayout::traktor && showWaveforms);
-    d.setShowJog (wantsJog && h >= 355);
+    d.setShowJog (deckFx || (wantsJog && h >= 355));
 }
 
 void MainComponent::panelSweepForSnapshot (const juce::File& dir)

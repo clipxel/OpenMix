@@ -187,6 +187,7 @@ void BeatFx::resetState()
     diffPos.fill (0);
     dw = 0;
     echoLowL = echoLowR = 0.0f;
+    echoEnv = fbLowL = fbLowR = fbHighL = fbHighR = 0.0f;
     curDelay = prevDelay = 0.0;
     xfLeft = 0;
     glideDelay = -1.0;
@@ -297,6 +298,10 @@ void BeatFx::process (float* l, float* r, int n, double bpm, double beat, double
             const float fb = t == Type::delay ? 0.0f : t == Type::pingPong ? 0.6f : 0.55f;
             const auto lowCutCoefficient = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 300.0 / sr));
             const int len = (int) dl.size();
+            // Each repeat a little darker and thinner, as a tape echo: the long tails do not pile up lows or highs.
+            const auto damp = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 7000.0 / sr));
+            const auto thin = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 90.0 / sr));
+            const auto envUp = (float) (1.0 - std::exp (-1.0 / (0.005 * sr))), envDown = (float) (1.0 - std::exp (-1.0 / (0.4 * sr)));
             for (int i = 0; i < n; ++i)
             {
                 const float g = inSm.getNextValue(), lv = levelSm.getNextValue();
@@ -324,15 +329,31 @@ void BeatFx::process (float* l, float* r, int n, double bpm, double beat, double
                     inL -= echoLowL;
                     inR -= echoLowR;
                 }
+                float fl = rl, fr = rr;
+                if (t != Type::delay)
+                {
+                    // The repeats fed back: darker (low-pass) and without the deep lows (high-pass).
+                    fbLowL += damp * (fl - fbLowL);   fbLowR += damp * (fr - fbLowR);
+                    fbHighL += thin * (fbLowL - fbHighL); fbHighR += thin * (fbLowR - fbHighR);
+                    fl = fbLowL - fbHighL;
+                    fr = fbLowR - fbHighR;
+                    // When the repeats are already loud, the new sound goes in softer, so the echo keeps one
+                    // level and never saturates (music in time with the echo adds up repeat after repeat).
+                    const float e = juce::jmax (std::abs (rl), std::abs (rr));
+                    echoEnv += (e > echoEnv ? envUp : envDown) * (e - echoEnv);
+                    const float feed = juce::jmin (1.0f, 0.35f / juce::jmax (1.0e-4f, echoEnv));
+                    inL *= feed;
+                    inR *= feed;
+                }
                 if (t == Type::pingPong)
                 {
-                    dl[(size_t) dw] = soft (0.5f * (inL + inR) + fbNow * rr);
-                    dr[(size_t) dw] = soft (fbNow * rl);
+                    dl[(size_t) dw] = soft (0.5f * (inL + inR) + fbNow * fr);
+                    dr[(size_t) dw] = soft (fbNow * fl);
                 }
                 else
                 {
-                    dl[(size_t) dw] = soft (inL + fbNow * rl);
-                    dr[(size_t) dw] = soft (inR + fbNow * rr);
+                    dl[(size_t) dw] = soft (inL + fbNow * fl);
+                    dr[(size_t) dw] = soft (inR + fbNow * fr);
                 }
                 dw = (dw + 1) % len;
                 l[i] += rl * lv;

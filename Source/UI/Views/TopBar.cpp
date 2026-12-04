@@ -153,7 +153,7 @@ TopBar::TopBar (AudioEngine& e) : engine (e)
     automixBtn.onClick = [this] { if (onToggleAutoMix) onToggleAutoMix(); };
     videoBtn.setTooltip ("Video: el video de cada deck en lugar del disco, video master en el mixer y página VIDEO en los pads"_u);
     videoBtn.onClick = [this] { if (onToggleVideo) onToggleVideo(); };
-    viewBtn.setTooltip ("Vista: disposición (OpenMix, VirtualDJ Pro, Serato, rekordbox, Traktor) y qué secciones se ven"_u);
+    viewBtn.setTooltip ("Vista: disposición (OpenMix, Alternativa, Serato, rekordbox, Traktor) y qué secciones se ven"_u);
     viewBtn.onClick = [this] { if (onOpenView) onOpenView (viewBtn); };
     windowsBtn.setTooltip ("Ventanas: mostrar, ocultar y acoplar paneles; modo editor para mover y agrandar cada control"_u);
     windowsBtn.onClick = [this] { if (onOpenWindows) onOpenWindows (windowsBtn); };

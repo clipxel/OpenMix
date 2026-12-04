@@ -476,7 +476,7 @@ void OverviewWaveform::paint (juce::Graphics& g)
 void OverviewWaveform::mouseDown (const juce::MouseEvent& e)
 {
     if (deck.hasTrack() && getWidth() > 0)
-        deck.seek ((double) e.x / getWidth() * deck.getLength());
+        deck.seekInTime ((double) e.x / getWidth() * deck.getLength());
 }
 
 void OverviewWaveform::mouseDrag (const juce::MouseEvent& e) { mouseDown (e); }

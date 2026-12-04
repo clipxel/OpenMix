@@ -14,6 +14,8 @@ public:
     explicit FxPanel (AudioEngine&);
     void refresh();
     void setPresentation (ViewLayout, int centreWidth);
+    /** The effect list of one deck's slot (also used by the FX rows inside the decks). */
+    static void showTypeMenu (AudioEngine&, int deck, int slot, juce::Component* target, bool clubHeader = false);
     void paint (juce::Graphics&) override;
     void resized() override;
 

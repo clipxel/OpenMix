@@ -471,6 +471,7 @@ void AudioEngine::applySync()
 
         if (! d.isSyncOn())
         {
+            catchingUp[(size_t) i] = false;
             d.audioSetPhaseCorrection (0.0);
             continue;
         }
@@ -521,7 +522,11 @@ void AudioEngine::applySync()
                 // A jump of the leader realigns this deck only while it is still silent; once it is
                 // heard, moving its playhead because the other track jumped would cut it.
                 const bool leaderJumped = moved[(size_t) oi];
-                const bool engaged = d.consumeSyncEngaged() || moved[(size_t) i] || (leaderJumped && ! dPlays);
+                const bool pressed = d.consumeSyncEngaged();
+                const bool engaged = pressed || moved[(size_t) i] || (leaderJumped && ! dPlays);
+                // SYNC pressed while the deck is heard: as VirtualDJ, the beat is dragged into place quickly
+                // (a short speed-up or slow-down), never a jump that would cut the sound.
+                const bool smooth = pressed && dPlays && ! moved[(size_t) i] && ! starting && ! justStarted;
                 if (! oPlays || ! d.isPlaying() || ! (dPlays || starting))   // a stopped deck is never moved
                 {
                     d.audioSetPhaseCorrection (0.0);
@@ -562,6 +567,7 @@ void AudioEngine::applySync()
 
                 if (userNudging || (performing && ! (starting || engaged)))
                 {
+                    catchingUp[(size_t) i] = false;
                     wasNudging[(size_t) i] = true;
                     d.audioSetPhaseCorrection (0.0);
                     return;
@@ -580,7 +586,24 @@ void AudioEngine::applySync()
 
                 // The playhead is only moved before the deck is heard or when the DJ asks for it
                 // (SYNC pressed, or a jump on this deck). A deck on air is never cut by sync.
-                if (starting || engaged || justStarted)
+                if (smooth) catchingUp[(size_t) i] = true;
+                if (catchingUp[(size_t) i])
+                {
+                    // Up to 20 % faster or slower until the beats meet (a half beat takes about a second),
+                    // then the usual hold.
+                    const double errSeconds = err * dg.beatLengthAt (dPos) / ratio;
+                    if (std::abs (errSeconds) < 0.002)
+                    {
+                        // Done. With key lock the stretcher drifts a couple of ms while it runs faster or
+                        // slower: it is re-primed on the beat (crossfaded, same audio 2 ms apart, inaudible).
+                        catchingUp[(size_t) i] = false;
+                        d.audioSetPhaseCorrection (0.0);
+                        if (d.isKeyLock()) d.audioShiftSeconds (err * dg.beatLengthAt (dPos));
+                    }
+                    else
+                        d.audioSetPhaseCorrection (juce::jlimit (-0.2, 0.2, errSeconds / 0.12));
+                }
+                else if (starting || engaged || justStarted)
                 {
                     d.audioShiftSeconds (err * dg.beatLengthAt (dPos));     // aligned at once (silent if starting)
                     d.audioSetPhaseCorrection (0.0);

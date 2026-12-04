@@ -167,6 +167,19 @@ void Deck::seek (double seconds)
     publishedAtMs = juce::Time::getMillisecondCounterHiRes();
 }
 
+void Deck::seekInTime (double seconds)
+{
+    if (! track)
+        return;
+    if (! (isPlaying() && quantize.load() && track->grid().isValid()))
+        return seek (seconds);
+
+    seconds = juce::jlimit (0.0, getLength(), seconds);
+    requestJump (Jump::keepPhase, seconds);
+    publishedPos = seconds;
+    publishedAtMs = juce::Time::getMillisecondCounterHiRes();
+}
+
 double Deck::getPosition() const noexcept
 {
     auto p = publishedPos.load();

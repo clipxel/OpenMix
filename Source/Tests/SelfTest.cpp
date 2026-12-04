@@ -1585,6 +1585,19 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
         rep.check (std::abs (err) < sampleBeats && std::floor (after) == 40.0, "Hot cue con quantize mantiene la fase (error < 1 muestra)",
                    juce::String (err * beatSec * 1.0e6, 2) + " µs, beat "_u + juce::String (after, 4));
 
+        // Clicking the waveform at beat 70.9 while playing (quantize on) lands in beat 70 with the same phase.
+        {
+            const double sb = exactBeat();
+            q.seekInTime (g.timeOfBeat (70.9));
+            q.render (l.data(), r.data(), block);
+            const double sa = exactBeat();
+            double sErr = frac (sa) - frac (sb + advance);
+            if (sErr > 0.5) sErr -= 1.0;
+            if (sErr < -0.5) sErr += 1.0;
+            rep.check (std::abs (sErr) < sampleBeats && std::floor (sa) == 70.0, "Tocar la onda con quantize mantiene la fase",
+                       juce::String (sErr * beatSec * 1.0e6, 2) + " µs, beat "_u + juce::String (sa, 4));
+        }
+
         // Beat jump +4 is exactly 4 beats.
         const double bj0 = exactBeat();
         q.beatJump (4.0);
@@ -1704,6 +1717,38 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
                 if (! finite || pk > 1.6f) unstable << BeatFx::typeName ((BT) t) << " ";
             }
         rep.check (unstable.isEmpty(), "Los BEAT FX procesan estable (sin NaN ni desbordes)", unstable);
+
+        // 1b. ECHO, PING PONG and LOW CUT ECHO at the top of LEVEL/DEPTH (almost endless repeats) over music in
+        //     time with the echo (it repeats every beat, so every repeat adds up): the repeats keep one level.
+        {
+            juce::String piling;
+            const juce::int64 beat = (juce::int64) (sr / 2.0);
+            for (auto t : { BT::echo, BT::pingPong, BT::lowCutEcho })
+            {
+                BeatFx fx; fx.prepare (sr, block);
+                fx.type = (int) t; fx.wet = 1.0f; fx.param = BeatFx::defaultParam (t); fx.enabled = true;
+                std::vector<float> l (block), r (block);
+                float early = 0.0f, late = 0.0f;
+                const int total = (int) (20.0 * sr / block);
+                for (int b = 0; b < total; ++b)
+                {
+                    for (int i = 0; i < block; ++i)
+                        l[(size_t) i] = r[(size_t) i] = 2.5f * signal (((juce::int64) b * block + i) % beat);
+                    std::vector<float> in (l);
+                    fx.process (l.data(), r.data(), block, 120.0, (double) b * block * bpsGrid, bpsGrid);
+                    const double tSec = (double) b * block / sr;
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const float wet = std::abs (l[(size_t) i] - in[(size_t) i]);
+                        if (tSec > 3.0 && tSec < 6.0) early = juce::jmax (early, wet);
+                        if (tSec > 16.0) late = juce::jmax (late, wet);
+                    }
+                }
+                if (late > 1.0f || late > early * 1.5f)
+                    piling << BeatFx::typeName (t) << " (" << juce::String (early, 2) << " → " << juce::String (late, 2) << ") ";
+            }
+            rep.check (piling.isEmpty(), "El eco al máximo no se acumula ni satura con música a tiempo", piling);
+        }
 
         // 2. DELAY / ECHO / PING PONG / SPIRAL / REVERB: the track keeps its level, the effect is
         //    clearly heard, and it keeps ringing after FX is switched off (input silent), then dies out.
@@ -2513,7 +2558,7 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             double worstFirst = 0.0, worstAny = 0.0;
             for (auto L : { Launch { "PLAY", 0, true, 0.0 }, Launch { "PLAY sin key lock", 0, false, 0.0 },
                             Launch { "PLAY con el otro a +3 %", 0, true, 0.03 }, Launch { "HOT CUE", 1, true, 0.0 },
-                            Launch { "SYNC con el tema andando", 2, true, 0.0 } })   // CUE en pausa no sincroniza (golpes sueltos desde el cue): test aparte
+                            Launch { "SYNC con el tema andando", 2, true, 0.0 }, Launch { "SYNC andando sin key lock", 2, false, 0.0 } })   // CUE en pausa no sincroniza (golpes sueltos desde el cue): test aparte
             {
                 AudioEngine e6;
                 e6.prepareForTest (sr, block);
@@ -2562,7 +2607,10 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
                     double best = 1.0e9;
                     for (auto oaK : oa) if (std::abs ((double) oaK - (double) ob[k]) < std::abs (best)) best = (double) ob[k] - (double) oaK;
                     const double ms = best / sr * 1000.0;
-                    if (k == 0) first = ms;
+                    // SYNC pressed while the track is heard drags the beat into place (as VirtualDJ): only from
+                    // 2.5 s on must it be in phase.
+                    if (L.how == 2 && (double) ob[k] < 2.5 * sr) continue;
+                    if (first > 1.0e8) first = ms;
                     worst = juce::jmax (worst, std::abs (ms));
                 }
                 if (ob.empty() || std::abs (first) > 1.5 || worst > 1.5)
@@ -2634,15 +2682,18 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             db.jogBend (0.0);                                               // jog let go
             runE (40);
             const double drifted = phaseGap();
+            const double posBefore = db.getPosition();
             db.syncPress(); db.syncRelease();                               // emergency press
             runE (2);
+            const bool noJump = std::abs (db.getPosition() - posBefore - 2.0 * block / sr * 1.2) < 0.05;   // dragged, never cut
+            runE ((int) (2.5 * sr / block));
             const double fixed = phaseGap();
             const bool stillOn = db.isSyncOn();
             db.syncPress();
             juce::Thread::sleep (650);
             db.syncRelease();                                               // held: off
-            rep.check (drifted > 0.02 && fixed < 0.01 && stillOn && ! db.isSyncOn(),
-                       "SYNC de emergencia: ya activado, otro toque alinea al instante; mantenerlo lo apaga"_u,
+            rep.check (drifted > 0.02 && fixed < 0.01 && noJump && stillOn && ! db.isSyncOn(),
+                       "SYNC de emergencia: ya activado, otro toque lo arrastra rápido a fase (sin saltos); mantenerlo lo apaga"_u,
                        "corrido " + juce::String (drifted, 3) + " · después " + juce::String (fixed, 3) + " de beat");
         }
 

@@ -131,6 +131,7 @@ private:
     void setFxMode (int);
     void showViewMenu (juce::Component&);
     void zoomWaveforms (double factor);
+    static constexpr int vdjDeckFxWidth = 1200;          // VirtualDJ view: from this window width the effects go inside the decks
     bool showWaveforms = true, showMixer = true, showLibrary = true, showDeckFx = true, showVideo = false;
     om::VideoMixer videoMixer { engine };
     om::VideoMonitor videoMonitor { videoMixer, engine };   // VIDEO: master picture between the mixer channels

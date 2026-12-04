@@ -53,11 +53,16 @@ FxPanel::FxPanel (AudioEngine& e) : engine (e)
 
 void FxPanel::showTypeMenu (Slot& s)
 {
-    auto& fx = engine.deckFx (s.deck, s.index);
+    showTypeMenu (engine, s.deck, s.index, &s.type, presentation == ViewLayout::openMix);
+}
+
+void FxPanel::showTypeMenu (AudioEngine& engine, int deck, int slot, juce::Component* target, bool clubHeader)
+{
+    auto& fx = engine.deckFx (deck, slot);
     juce::PopupMenu m;
-    m.addSectionHeader ("FX " + juce::String (s.index + 1) + " · DECK " + juce::String (s.deck + 1));
+    m.addSectionHeader ("FX " + juce::String (slot + 1) + " · DECK "_u + juce::String (deck + 1));
     using T = BeatFx::Type;
-    if (presentation == ViewLayout::openMix) m.addSectionHeader ("BEAT FX");
+    if (clubHeader) m.addSectionHeader ("BEAT FX");
     for (auto type : { T::delay, T::echo, T::pingPong, T::spiral, T::reverb, T::trans, T::filter, T::flanger, T::phaser,
                        T::pitch, T::slipRoll, T::roll, T::vinylBrake, T::lowCutEcho })
         m.addItem (BeatFx::typeName (type), true, fx.type.load() == (int) type, [&fx, type]
@@ -67,7 +72,7 @@ void FxPanel::showTypeMenu (Slot& s)
             fx.param = BeatFx::defaultParam (type);
             fx.wet = BeatFx::defaultLevel (type);
         });
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&s.type));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
 }
 
 void FxPanel::setPresentation (ViewLayout layout, int centreWidth)

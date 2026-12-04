@@ -52,8 +52,29 @@ public:
     /** VIDEO: a picture between the channels, in place of the OpenMix mark (nullptr: the mark).
         The channels make room for it. */
     void setCentreView (juce::Component*);          // the EQ button switched frequencies ↔ stems (to save)
+    /** VirtualDJ view: EQ and filter in a column on the outside, GAIN over the fader, headphones under it. */
+    void setVirtualDjStyle (bool v)                 { if (v != vdjStyle) { vdjStyle = v; resized(); repaint(); } }
+    std::function<void()> onToggleVideo;            // VirtualDJ's Video tab
+    void setVideoOn (bool v)                         { videoTabBtn.setToggleState (v, juce::dontSendNotification); videoTabBtn.setButtonText (v ? "APAGAR VIDEO" : "ACTIVAR VIDEO"); }
 
 private:
+    // VirtualDJ view: its mixer. Tabs AUDIO · Video · Scratch · MAESTRO; on AUDIO, per channel the EQ and the
+    // filter (colour FX) on the outside, GAIN over the fader and the headphones under it, the meters in the
+    // middle and the crossfader in its box. ▾ by the first EQ knob: EQ on frequencies or on stems;
+    // ▾ by the filter: that channel's colour FX.
+    bool vdjStyle = false, vdjShown = false, vdjInit = false;
+    int vdjTab = 0;
+    std::array<Button, 4> vdjTabs { Button { "AUDIO", Icon::none, Button::Style::segment }, Button { "Video", Icon::none, Button::Style::segment },
+                                    Button { "Scratch", Icon::none, Button::Style::segment }, Button { "MAESTRO", Icon::none, Button::Style::segment } };
+    std::array<Button, 2> eqMenuBtn, colorMenuBtn;
+    Button videoTabBtn { "ACTIVAR VIDEO" };
+    juce::Rectangle<int> vdjCentre, vdjXfBox, vdjTabRow;
+    juce::String vdjLabelKey;
+    void layoutVirtualDj();
+    void setVdjVisibility (bool vdj);
+    void updateVdjLabels();
+    void showEqMenu (int side);
+    void showColorMenu (int side);
     struct Strip
     {
         Strip (int deckIndex);

@@ -39,6 +39,9 @@ public:
     double getCuePoint() const noexcept           { return cuePoint; }
 
     void seek (double seconds);
+    /** Seek from the waveform: with QUANTIZE on and the track playing, lands at the same beat
+        phase the playhead has now, so a synced deck stays in time. */
+    void seekInTime (double seconds);
     /** Playhead estimate extrapolated from the last audio block — use for drawing. */
     double getPosition() const noexcept;
     double getLength() const noexcept             { return track ? track->lengthSeconds() : 0.0; }

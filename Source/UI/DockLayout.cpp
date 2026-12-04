@@ -426,10 +426,15 @@ DockNode DockLayout::preset (ViewLayout view)
     switch (view)
     {
         case ViewLayout::virtualDj:
+        {
+            // VirtualDJ: compact decks, a large browser.
             column.push_back (DockNode::panelNode (P::waveforms, -1));
-            column.push_back (deckRow ({ DockNode::panelNode (P::mixer, -1) }));
+            auto decks = deckRow ({ DockNode::panelNode (P::mixer, -1) });
+            decks.weight = decks.defaultWeight = 0.36f;
+            column.push_back (std::move (decks));
             column.push_back (DockNode::panelNode (P::deckFx, -1));
             break;
+        }
         case ViewLayout::serato:
             // The waveforms sit between the decks, above the mixer.
             column.push_back (DockNode::panelNode (P::deckFx, -1));

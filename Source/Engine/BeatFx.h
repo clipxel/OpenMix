@@ -109,6 +109,8 @@ private:
     std::vector<float> dl, dr;
     int dw = 0;
     float echoLowL = 0.0f, echoLowR = 0.0f;
+    float echoEnv = 0.0f;                                  // level of the repeats (keeps a long echo from piling up)
+    float fbLowL = 0.0f, fbLowR = 0.0f, fbHighL = 0.0f, fbHighR = 0.0f;   // repeats lose highs and lows
     double curDelay = 0.0, prevDelay = 0.0;
     int xfLeft = 0, xfLen = 1;
     double glideDelay = 0.0;                     // SPIRAL: delay time glides (pitch swoops)
