@@ -302,6 +302,10 @@ void Updater::installAndRelaunch()
         "[ -f " + staged.getChildFile ("libonnxruntime.so").getFullPathName().quoted() + " ] && cp "
             + staged.getChildFile ("libonnxruntime.so").getFullPathName().quoted() + " "
             + exe.getParentDirectory().getChildFile ("libonnxruntime.so").getFullPathName().quoted() + "\n"
+        // The beat-grid model (2.9+), also next to the program.
+        "[ -f " + staged.getChildFile ("beat_this_small.onnx").getFullPathName().quoted() + " ] && cp "
+            + staged.getChildFile ("beat_this_small.onnx").getFullPathName().quoted() + " "
+            + exe.getParentDirectory().getChildFile ("beat_this_small.onnx").getFullPathName().quoted() + "\n"
         // FFmpeg's libraries (2.7.4+): every other audio format.
         "for f in " + staged.getFullPathName().quoted() + "/libav*.so.* " + staged.getFullPathName().quoted() + "/libswresample.so.* " + staged.getFullPathName().quoted() + "/libswscale.so.*; do "
         "[ -f \"$f\" ] && cp \"$f\" " + exe.getParentDirectory().getFullPathName().quoted() + "/; done\n"

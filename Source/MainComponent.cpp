@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "UI/ControlLayout.h"
+#include "Common/Performance.h"
 
 using namespace om;
 
@@ -190,8 +191,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
             const auto g = d.getGrid();
             if (auto lt = library.find (t->file.getFullPathName()))
             {
-                lt->bpm = g.bpm;
-                lt->firstBeat = g.firstBeatSeconds;
+                lt->setGrid (g);
                 lt->gridEdited = true;
                 library.trackEdited (lt);
             }
@@ -201,6 +201,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
                 if (c.cuePoint < 0.0 && d.getCuePoint() > 0.0) c.cuePoint = d.getCuePoint();
                 c.bpm = g.bpm;
                 c.firstBeat = g.firstBeatSeconds;
+                c.tempoMap = g.isVariable() ? g.anchors : nullptr;
                 if (const auto err = cueStore.put (t->file, c); err.isNotEmpty())
                     viewFor (i).showMessage (err, true);
             }
@@ -248,6 +249,11 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         // Updates: a quiet check a few seconds after start (only asks if there is something new).
         settingsPanel.updateToggle.setToggleState (settings->getBoolValue ("updateCheck", true), juce::dontSendNotification);
         settingsReady = true;
+        settingsPanel.computerSummary = [this] { return settings != nullptr ? settings->getValue ("perfInfo") : juce::String(); };
+        settingsPanel.onPerformanceChosen = [this] (int p) { applyPerformanceProfile (p); };
+        settingsPanel.onRescanComputer = [this] { scanComputer (false); };
+        if (! settings->getBoolValue ("perfScanned", false))
+            juce::Timer::callAfterDelay (1500, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe) safe->scanComputer (true); });
         if (settingsPanel.updateToggle.getToggleState())
             juce::Timer::callAfterDelay (3000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe) safe->updater.checkForUpdates(); });
 
@@ -311,6 +317,13 @@ void MainComponent::timerCallback()
 
 void MainComponent::frame()
 {
+    // The light performance profile draws 30 frames a second (the screen may ask for 60 or 120).
+    {
+        static double lastFrame = 0.0;
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (now - lastFrame < 1000.0 / Performance::frameRate() - 2.0) return;
+        lastFrame = now;
+    }
     // Development aid: with "devcapture" in the data folder, a "capture.request" file makes OpenMix
     // save an image of its own window (capture.png) — only this window, no screen permission needed.
     {
@@ -379,47 +392,37 @@ void MainComponent::updaterChanged()
     switch (updater.state())
     {
         case S::available:
+            showUpdateNotice (info.version, info.notes, info.size);
+            break;
+        case S::downloading:
         {
-            juce::String msg = juce::String::fromUTF8 ("OpenMix ") + info.version + juce::String::fromUTF8 (" ya está disponible (tenés la ")
-                             + Updater::currentVersion() + juce::String::fromUTF8 (").\n\nSe descarga, se verifica y se reemplaza sola: no hace falta reinstalar.");
-            if (info.notes.isNotEmpty())
-                msg << "\n\n" << info.notes.substring (0, 600) << (info.notes.length() > 600 ? juce::String::fromUTF8 ("…") : juce::String());
-            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::InfoIcon, juce::String::fromUTF8 ("Hay una nueva versión de OpenMix"), msg,
-                                                "Actualizar ahora", juce::String::fromUTF8 ("Más tarde"), this,
-                                                juce::ModalCallbackFunction::create ([this] (int r) { if (r == 1) updater.download(); }));
+            if (notice == nullptr) showUpdateNotice (info.version, info.notes, info.size);
+            notice->setProgress (updater.progress(), "Descargando y verificando OpenMix "_u + info.version + "…"_u);
+            auto t = std::make_shared<std::function<void()>>();
+            *t = [safe = juce::Component::SafePointer<MainComponent> (this), t]
+            {
+                if (safe == nullptr || safe->notice == nullptr || safe->updater.state() != Updater::State::downloading) return;
+                safe->notice->setProgress (safe->updater.progress(), "Descargando y verificando OpenMix "_u + safe->updater.available().version + "…"_u);
+                juce::Timer::callAfterDelay (100, *t);
+            };
+            juce::Timer::callAfterDelay (100, *t);
             break;
         }
-        case S::downloading:
-            if (updateProgress == nullptr)
-            {
-                updateProgress = std::make_unique<juce::AlertWindow> (juce::String::fromUTF8 ("Actualizando OpenMix"),
-                                                                      juce::String::fromUTF8 ("Descargando y verificando la versión ") + info.version + juce::String::fromUTF8 ("…"),
-                                                                      juce::MessageBoxIconType::NoIcon);
-                updateProgress->addProgressBarComponent (updateProgressValue);
-                updateProgress->enterModalState (false);
-                juce::Timer::callAfterDelay (100, [safe = juce::Component::SafePointer<MainComponent> (this)]
-                {
-                    auto t = std::make_shared<std::function<void()>>();
-                    *t = [safe, t]
-                    {
-                        if (safe == nullptr || safe->updater.state() != Updater::State::downloading) return;
-                        safe->updateProgressValue = safe->updater.progress();
-                        juce::Timer::callAfterDelay (100, *t);
-                    };
-                    (*t)();
-                });
-            }
-            break;
         case S::ready:
-            updateProgress = nullptr;
+            if (notice != nullptr) notice->setProgress (1.0, "Listo. OpenMix se vuelve a abrir con la versión nueva…"_u);
             if (settings != nullptr) saveSettings();
             updater.installAndRelaunch();                      // swaps the app as soon as OpenMix quits, then opens it
             break;
         case S::failed:
-            updateProgress = nullptr;
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, juce::String::fromUTF8 ("No se pudo actualizar"),
-                                                    updater.error() + juce::String::fromUTF8 ("\n\nPodés bajar la versión nueva desde la página de OpenMix."));
+        {
+            auto& n = showNotice();
+            n.setEyebrow ("ACTUALIZACIÓN"_u);
+            n.setTitle ("No se pudo actualizar"_u);
+            n.setSubtitle (updater.error() + "\n\nPodés bajar la versión nueva desde openmix.pages.dev."_u);
+            n.setButtons ("Entendido"_u, {});
+            n.onButton = [this] (int) { closeNotice(); };
             break;
+        }
         case S::idle:
         case S::checking:
         case S::upToDate:
@@ -671,7 +674,7 @@ void MainComponent::loadToDeck (const TrackPtr& t, int deck)
     meta.hotCues = t->hotCues;
     meta.savedLoops = t->savedLoops;
     if (t->analysis == Track::Analysis::done && t->bpm > 0.0)
-        meta.knownGrid = BeatGrid { t->bpm, t->firstBeat };
+        meta.knownGrid = t->grid();
 
     if (t->isExternal())
     {
@@ -689,8 +692,8 @@ void MainComponent::loadToDeck (const TrackPtr& t, int deck)
         if (c->cuePoint >= 0.0) meta.cuePoint = c->cuePoint;
         meta.hotCues = c->hotCues;
         meta.savedLoops = c->savedLoops;
-        if (c->bpm > 0.0) { meta.knownGrid = BeatGrid { c->bpm, c->firstBeat }; meta.alignGridToKicks = false; }   // the DJ's own grid
-        else if (c->analysedBpm > 0.0) { meta.knownGrid = BeatGrid { c->analysedBpm, c->analysedFirst }; meta.alignGridToKicks = false; }
+        if (c->bpm > 0.0) { meta.knownGrid = c->editedGrid(); meta.alignGridToKicks = false; }   // the DJ's own grid
+        else if (c->analysedBpm > 0.0) { meta.knownGrid = c->analysedGrid(); meta.alignGridToKicks = false; }
     }
 
     auto& view = viewFor (deck);
@@ -722,8 +725,7 @@ void MainComponent::loadToDeck (const TrackPtr& t, int deck)
             for (auto& x : { t, devices.findByPath (t->path()) })
                 if (x != nullptr)
                 {
-                    x->bpm = g.bpm;
-                    x->firstBeat = g.firstBeatSeconds;
+                    x->setGrid (g);
                     if (key.isNotEmpty()) x->detectedKey = key;
                     x->analysis = Track::Analysis::done;
                 }
@@ -731,7 +733,7 @@ void MainComponent::loadToDeck (const TrackPtr& t, int deck)
         }
         // Drive database: the analysis of every track played from an external drive stays on it.
         if (VolumeCueStore::externalVolumeFor (t->file) != juce::File() && g.isValid())
-            if (const auto e = cueStore.noteAnalysis (t->file, g.bpm, g.firstBeatSeconds, key); e.isNotEmpty())
+            if (const auto e = cueStore.noteAnalysis (t->file, g, key); e.isNotEmpty())
                 view.showMessage (e, true);
     });
 }
@@ -766,7 +768,7 @@ void MainComponent::reanalyse (const std::vector<TrackPtr>& tracks)
                         if (self == nullptr || ! g.isValid()) return;
                         lt->setGrid (g);
                         if (VolumeCueStore::externalVolumeFor (lt->file) != juce::File())
-                            self->cueStore.noteAnalysis (lt->file, g.bpm, g.firstBeatSeconds, {});
+                            self->cueStore.noteAnalysis (lt->file, g, {});
                     });
                 }).detach();
             }
@@ -792,6 +794,122 @@ void MainComponent::showFeedback (FeedbackCard::Kind kind, std::function<void()>
     addAndMakeVisible (*feedback);
     feedback->setBounds (getLocalBounds());
     feedback->toFront (true);
+}
+
+NoticeCard& MainComponent::showNotice()
+{
+    notice = std::make_unique<NoticeCard>();
+    addAndMakeVisible (*notice);
+    notice->setBounds (getLocalBounds());
+    notice->toFront (true);
+    return *notice;
+}
+
+void MainComponent::closeNotice()
+{
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (safe != nullptr) { safe->notice = nullptr; safe->grabKeyboardFocus(); }
+    });
+}
+
+void MainComponent::showUpdateNotice (const juce::String& version, const juce::String& notes, juce::int64 bytes)
+{
+    auto& n = showNotice();
+    n.setEyebrow ("ACTUALIZACIÓN DISPONIBLE"_u);
+    n.setTitle ("Llegó OpenMix "_u + version);
+    const auto headline = NoticeCard::headlineFromNotes (notes);
+    n.setSubtitle (headline.isNotEmpty() ? headline : "Mejoras y correcciones para que mezcles mejor."_u);
+    n.setVersions (Updater::currentVersion(), version, bytes);
+    n.setPoints ("NOVEDADES"_u, NoticeCard::pointsFromNotes (notes, 4));
+    n.setButtons ("Actualizar ahora"_u, "Más tarde"_u);
+    n.onButton = [this] (int b)
+    {
+        if (b == 0) { if (! snapshotMode) updater.download(); }
+        else closeNotice();
+    };
+}
+
+void MainComponent::showScanNotice (const Performance::Scan& result)
+{
+    auto& n = showNotice();
+    n.setEyebrow ("BIENVENIDO A OPENMIX"_u);
+    n.setTitle ("OpenMix se ajustó a tu computadora"_u);
+    n.setSubtitle ("Revisamos tu equipo y elegimos la mejor configuración para él."_u);
+    const double s = juce::jmax (0.1, result.secondsPerTrack);
+    std::vector<NoticeCard::Stat> stats;
+    stats.push_back ({ "Procesador"_u, result.cpu.upToFirstOccurrenceOf ("@", false, false).trim() + " · "_u + juce::String (result.threads) + " núcleos"_u,
+                       (float) result.threads / 16.0f });
+    stats.push_back ({ "Memoria"_u, juce::String (result.ramGb) + " GB"_u, (float) result.ramGb / 32.0f });
+    stats.push_back ({ "Velocidad de análisis"_u, "un tema en "_u + (s < 10 ? juce::String (s, 1) : juce::String (juce::roundToInt (s))) + " s"_u,
+                       (float) juce::jlimit (0.05, 1.0, 3.0 / s) });
+    n.setStats (std::move (stats));
+    n.setProfiles ({ "COMPLETO", "NORMAL", "LIVIANO" }, (int) result.suggested, Performance::explain (result.suggested));
+    n.setButtons ("Empezar a mezclar"_u, "Ver opciones"_u);
+    n.onButton = [this] (int b)
+    {
+        closeNotice();
+        if (b == 1) settingsPanel.show (SettingsPanel::general);
+    };
+}
+
+void MainComponent::showNoticeForSnapshot (const juce::String& kind, double at)
+{
+    if (kind == "scan")
+    {
+        Performance::Scan s;
+        s.cpu = "Apple M5 Pro"; s.cores = 15; s.threads = 15; s.ramGb = 24; s.secondsPerTrack = 2.3; s.suggested = Performance::Profile::full;
+        showScanNotice (s);
+    }
+    else
+    {
+        const auto notes = juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (".github/release-notes/v2.8.1.md")).loadFileAsString();
+        showUpdateNotice ("2.9.0", notes, 37'400'000);
+        if (kind == "download") notice->setProgress (0.62, "Descargando y verificando OpenMix 2.9.0…"_u);
+    }
+    notice->freezeAt (at);
+}
+
+void MainComponent::applyPerformanceProfile (int profile)
+{
+    const auto p = (Performance::Profile) juce::jlimit (0, 2, profile);
+    Performance::setCurrent (p);
+    if (p == Performance::Profile::light)
+    {
+        // Stems only when the DJ asks for them (the STEMS button of a deck).
+        engine.setStemAuto (false);
+        for (int d = 0; d < AudioEngine::numDecks; ++d) engine.deckStems[(size_t) d] = false;
+    }
+    else
+    {
+        if (p == Performance::Profile::normal) engine.setStemMode (StemMode::fast);
+        engine.setStemAuto (true);
+        for (int d = 0; d < AudioEngine::numDecks; ++d) engine.deckStems[(size_t) d] = true;
+    }
+    settingsPanel.refreshLayoutControls();
+    settingsPanel.refreshPerformance();
+    saveSettings();
+    repaint();
+}
+
+void MainComponent::scanComputer (bool firstTime)
+{
+    if (snapshotMode || settings == nullptr) return;
+    settingsPanel.setScanning (true);
+    juce::Thread::launch ([safe = juce::Component::SafePointer<MainComponent> (this), firstTime]
+    {
+        const auto result = Performance::scan();
+        juce::MessageManager::callAsync ([safe, result, firstTime]
+        {
+            if (safe == nullptr) return;
+            auto& self = *safe;
+            self.settings->setValue ("perfInfo", result.summary());
+            self.settings->setValue ("perfScanned", true);
+            self.applyPerformanceProfile ((int) result.suggested);
+            self.settingsPanel.setScanning (false);
+            if (firstTime) self.showScanNotice (result);
+        });
+    });
 }
 
 void MainComponent::confirmQuit (std::function<void()> quit)
@@ -973,6 +1091,7 @@ void MainComponent::loadSettings()
             engine.deckStems[(size_t) d] = onOff[d] != '0';
     }
     engine.stemEq = settings->getBoolValue ("stemEq", false);
+    Performance::setCurrent ((Performance::Profile) juce::jlimit (0, 2, settings->getIntValue ("perfProfile", 0)));
     for (int d = 0; d < AudioEngine::numDecks; ++d) engine.deck (d).setAutoCue (settings->getBoolValue ("autoCue", true));
 }
 
@@ -1039,6 +1158,7 @@ void MainComponent::saveSettings()
     settings->setValue ("mixHeadroom", engine.mixHeadroom.load());
     settings->setValue ("stemMode", engine.stemMode.load());
     settings->setValue ("stemAuto", engine.stemAuto.load());
+    settings->setValue ("perfProfile", (int) Performance::current());
     {
         juce::String onOff;
         for (int d = 0; d < AudioEngine::numDecks; ++d) onOff << (engine.deckStems[(size_t) d].load() ? "1" : "0");
@@ -1810,6 +1930,7 @@ void MainComponent::resized()
     auto r = getLocalBounds();
     settingsPanel.setBounds (r);
     if (feedback != nullptr) feedback->setBounds (r);
+    if (notice != nullptr) notice->setBounds (r);
 
     topBar.setBounds (r.removeFromTop (Size::topBar));
 

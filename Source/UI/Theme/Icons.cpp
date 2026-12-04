@@ -241,6 +241,23 @@ juce::Path path (Icon i)
         case Icon::dot:
             p.addEllipse (5.0f, 5.0f, 6.0f, 6.0f);
             break;
+
+        case Icon::video:                                    // a camera
+            p.addRoundedRectangle (1.5f, 4.0f, 9.5f, 8.0f, 1.5f);
+            p.startNewSubPath (11.0f, 7.0f); p.lineTo (14.5f, 5.0f); p.lineTo (14.5f, 11.0f); p.lineTo (11.0f, 9.0f);
+            break;
+
+        case Icon::windows:                                  // two panels, one over the other
+            p.addRoundedRectangle (1.5f, 4.5f, 9.0f, 9.0f, 1.5f);
+            p.startNewSubPath (5.5f, 4.5f); p.lineTo (5.5f, 2.5f); p.lineTo (14.5f, 2.5f); p.lineTo (14.5f, 11.5f); p.lineTo (10.5f, 11.5f);
+            break;
+
+        case Icon::automix:                                  // two arrows crossing (one track into the next)
+            p.startNewSubPath (1.5f, 4.5f); p.lineTo (5.0f, 4.5f); p.cubicTo (9.0f, 4.5f, 8.0f, 11.5f, 12.0f, 11.5f); p.lineTo (14.5f, 11.5f);
+            p.startNewSubPath (1.5f, 11.5f); p.lineTo (5.0f, 11.5f); p.cubicTo (9.0f, 11.5f, 8.0f, 4.5f, 12.0f, 4.5f); p.lineTo (14.5f, 4.5f);
+            p.startNewSubPath (12.5f, 2.5f); p.lineTo (14.5f, 4.5f); p.lineTo (12.5f, 6.5f);
+            p.startNewSubPath (12.5f, 9.5f); p.lineTo (14.5f, 11.5f); p.lineTo (12.5f, 13.5f);
+            break;
     }
 
     return p;

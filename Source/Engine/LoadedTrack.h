@@ -28,13 +28,24 @@ struct LoadedTrack
     WaveformData wave;
     /** Beat grid — editable while the track plays (grid editor), so it is stored as
         atomics: the UI writes, the audio thread reads, no tearing. */
-    BeatGrid grid() const noexcept                { return { gridBpm.load(), gridFirst.load() }; }
-    void setGrid (BeatGrid g) const noexcept      { gridBpm = g.bpm; gridFirst = g.firstBeatSeconds; }
+    BeatGrid grid() const noexcept
+    {
+        BeatGrid g { gridBpm.load(), gridFirst.load() };
+        g.anchors = std::atomic_load (&gridAnchors);
+        return g;
+    }
+    void setGrid (BeatGrid g) const noexcept
+    {
+        std::atomic_store (&gridAnchors, g.isVariable() ? g.anchors : std::shared_ptr<const BeatGrid::Anchors> {});
+        gridBpm = g.bpm;
+        gridFirst = g.firstBeatSeconds;
+    }
     BeatGrid analysedGrid;                        // as detected / imported, for "reset"
     double loudnessLufs = -100.0;       // integrated loudness, for auto-gain
     double truePeakDb = 0.0, samplePeakDb = 0.0;            // dBTP: auto-gain never lifts the track past the limiter's ceiling
 
     mutable std::atomic<double> gridBpm { 0.0 }, gridFirst { 0.0 };
+    mutable std::shared_ptr<const BeatGrid::Anchors> gridAnchors;   // tempo changes (std::atomic_load / store)
 
     int numSamples() const noexcept        { return audio.getNumSamples(); }
     double lengthSeconds() const noexcept  { return sampleRate > 0 ? (double) numSamples() / sampleRate : 0.0; }

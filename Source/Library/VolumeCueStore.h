@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include "../Engine/TrackAnalysis.h"
 #include <array>
 
 namespace om
@@ -22,7 +23,10 @@ public:
         std::array<std::pair<double, double>, 8> savedLoops {};
         double bpm = 0.0, firstBeat = 0.0;       // edited beat grid (0 = not edited)
         double analysedBpm = 0.0, analysedFirst = 0.0;   // grid as analysed / re-aligned when it was played
+        std::shared_ptr<const BeatGrid::Anchors> tempoMap, analysedTempoMap;   // tempo changes of those grids
         juce::String key;
+        BeatGrid editedGrid() const   { BeatGrid g { bpm, firstBeat }; g.anchors = tempoMap; return g; }
+        BeatGrid analysedGrid() const { BeatGrid g { analysedBpm, analysedFirst }; g.anchors = analysedTempoMap; return g; }
     };
 
     /** Root of the external volume holding the file, or {} for internal/system disks. */
@@ -38,7 +42,7 @@ public:
     /** Returns an error message on failure (read-only medium, permissions…). */
     juce::String put (const juce::File& track, const Cues&);
     /** Records a played track's analysis on its drive (only when new or changed). */
-    juce::String noteAnalysis (const juce::File& track, double bpm, double firstBeat, const juce::String& key);
+    juce::String noteAnalysis (const juce::File& track, const BeatGrid& grid, const juce::String& key);
 
     static juce::File storeFolder (const juce::File& volumeRoot) { return volumeRoot.getChildFile ("OpenMix"); }
     static juce::File storeFile (const juce::File& volumeRoot)   { return storeFolder (volumeRoot).getChildFile ("biblioteca.json"); }

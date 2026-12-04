@@ -68,12 +68,14 @@ std::optional<VolumeCueStore::Cues> VolumeCueStore::entryFor (const juce::var& d
             c.savedLoops[(size_t) (i / 2)] = { (double) (*sl)[i], (double) (*sl)[i + 1] };
     c.bpm = (double) entry.getProperty ("bpm", 0.0);
     c.firstBeat = (double) entry.getProperty ("firstBeat", 0.0);
+    c.tempoMap = BeatGrid::anchorsFromVar (entry["tempoMap"]);
     // OpenMix's own analysis ("om…"). Older "analysedBpm" entries were re-aligned exported grids: ignored.
     // Analyses made by an older analyser are redone (the DJ's own grid edits, "bpm", always stay).
     if ((int) entry.getProperty ("omVersion", 0) >= Library::currentAnalysisVersion)
     {
         c.analysedBpm = (double) entry.getProperty ("omBpm", 0.0);
         c.analysedFirst = (double) entry.getProperty ("omFirst", 0.0);
+        c.analysedTempoMap = BeatGrid::anchorsFromVar (entry["omTempoMap"]);
         c.key = entry.getProperty ("omKey", {}).toString();
     }
     return c;
@@ -98,21 +100,27 @@ juce::String VolumeCueStore::put (const juce::File& track, const Cues& c)
     o->setProperty ("hotCues", hc);
     o->setProperty ("savedLoops", sl);
     if (c.bpm > 0.0) { o->setProperty ("bpm", c.bpm); o->setProperty ("firstBeat", c.firstBeat); }
+    if (c.bpm > 0.0 && c.tempoMap != nullptr) o->setProperty ("tempoMap", BeatGrid::anchorsToVar (c.tempoMap));
     if (c.analysedBpm > 0.0) { o->setProperty ("omBpm", c.analysedBpm); o->setProperty ("omFirst", c.analysedFirst); o->setProperty ("omVersion", Library::currentAnalysisVersion); }
+    if (c.analysedBpm > 0.0 && c.analysedTempoMap != nullptr) o->setProperty ("omTempoMap", BeatGrid::anchorsToVar (c.analysedTempoMap));
     if (c.key.isNotEmpty()) o->setProperty ("omKey", c.key);
     o->setProperty ("updated", juce::Time::getCurrentTime().toISO8601 (true));
     tracks->setProperty (juce::Identifier (track.getRelativePathFrom (root)), juce::var (o.release()));
     return write (root, v);
 }
 
-juce::String VolumeCueStore::noteAnalysis (const juce::File& track, double bpm, double firstBeat, const juce::String& key)
+juce::String VolumeCueStore::noteAnalysis (const juce::File& track, const BeatGrid& grid, const juce::String& key)
 {
+    const double bpm = grid.bpm, firstBeat = grid.firstBeatSeconds;
     if (bpm <= 0.0) return {};
     auto c = get (track).value_or (Cues {});
-    if (std::abs (c.analysedBpm - bpm) < 1.0e-6 && std::abs (c.analysedFirst - firstBeat) < 1.0e-6 && (key.isEmpty() || c.key == key))
+    const auto map = grid.isVariable() ? grid.anchors : nullptr;
+    if (std::abs (c.analysedBpm - bpm) < 1.0e-6 && std::abs (c.analysedFirst - firstBeat) < 1.0e-6 && (key.isEmpty() || c.key == key)
+        && (map == nullptr) == (c.analysedTempoMap == nullptr) && (map == nullptr || BeatGrid::anchorsToVar (map) == BeatGrid::anchorsToVar (c.analysedTempoMap)))
         return {};
     c.analysedBpm = bpm;
     c.analysedFirst = firstBeat;
+    c.analysedTempoMap = map;
     if (key.isNotEmpty()) c.key = key;
     return put (track, c);
 }

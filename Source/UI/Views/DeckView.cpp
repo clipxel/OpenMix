@@ -64,7 +64,7 @@ public:
                        [this] { autoFit(); });
         autoBtn->setLitColour (colour (Col::play));
         add ("½ BEAT"_u, "Correr toda la grilla medio beat (si quedó en el contratiempo, sobre el hi-hat)"_u,
-             [this] { const auto g = deck.getGrid(); if (g.isValid()) deck.shiftGrid (g.beatLengthSeconds() * 0.5); });
+             [this] { deck.shiftGridBeats (0.5); });
         add ("1 AQUÍ"_u, "Marcar el beat 1 del compás en la posición actual"_u, [this] { deck.setDownbeatHere(); });
         add ("RESTAURAR", "Volver a la grilla del análisis"_u, [this] { deck.resetGrid(); });
 
@@ -79,6 +79,7 @@ public:
         auto r = getLocalBounds().toFloat().reduced (12.0f, 8.0f).removeFromTop (22.0f);
         Text::caption (g, "EDITOR DE BPM Y GRILLA", r.removeFromLeft (190.0f), colour (Col::textTertiary), juce::Justification::centredLeft);
         Text::drawTabular (g, busy ? "Ajustando…"_u
+                                   : grid.isVariable() ? "Tempo variable: "_u + juce::String (grid.bpmRange().first, 1) + " a "_u + juce::String (grid.bpmRange().second, 1) + " BPM"
                                    : grid.isValid() ? juce::String (grid.bpm, 2) + " BPM  ·  beat 1 en " + juce::String (grid.firstBeatSeconds * 1000.0, 1) + " ms"
                                                     : juce::String ("Sin grilla"),
                            r, font (Type::body, Weight::semibold), colour (Col::textPrimary), juce::Justification::centredRight);
@@ -534,42 +535,16 @@ DeckView::DeckView (AudioEngine& e, int i)
     jumpFwd.setTooltip ("Beat jump adelante (tamaño del loop)"_u);
 
     // Pads -------------------------------------------------------------------
-    const char* tabNames[] = { "HOT CUE", "ROLL", "LOOP", "SAVED LOOP", "BEAT JUMP", "CUE LOOP",
-                               "SLICER", "SLICER LOOP", "SAMPLER", "VEL. SAMPLER", "STEMS", "VIDEO" };
-    for (size_t i = 0; i < padPageOrder.size(); ++i)
-    {
-        const auto mode = padPageOrder[i];
-        const auto slot = (size_t) mode;
-        auto b = std::make_unique<Button> (tabNames[slot]);
-        b->setTextType (Type::micro, Weight::bold);
-        b->setFitCaption (true);
-        const auto alternate = padPageOrder[i < 4 ? i + 4 : i];
-        b->onClick = [this, mode, alternate]
-        {
-            setPadMode (juce::ModifierKeys::currentModifiers.isShiftDown() ? alternate : mode);
-        };
-        b->setTooltip (i < 4 ? juce::String (tabNames[slot]) + " · Shift: "_u + tabNames[(size_t) alternate]
-                             : juce::String ("SHIFT · "_u) + tabNames[slot]);
-        b->setToggleState (mode == padMode, juce::dontSendNotification);
-        addAndMakeVisible (*b);
-        padTabs[slot] = std::move (b);
-    }
-    morePadPages.setTooltip ("Más páginas de pads"_u);
-    morePadPages.onClick = [this]
-    {
-        juce::PopupMenu menu;
-        const auto safe = juce::Component::SafePointer<DeckView> (this);
-        menu.addItem ("Loop", true, padMode == PadMode::loop,
-                      [safe] { if (safe != nullptr) safe->setPadMode (PadMode::loop); });
-        menu.addItem ("Beat Jump", true, padMode == PadMode::jump,
-                      [safe] { if (safe != nullptr) safe->setPadMode (PadMode::jump); });
-        menu.addItem ("Stems (voz, batería, bajo, melodía)"_u, true, padMode == PadMode::stems,
-                      [safe] { if (safe != nullptr) safe->setPadMode (PadMode::stems); });
-        menu.addItem ("Video (clips, capa "_u + juce::String (videoLayer() + 1) + ")", videoMixer != nullptr, padMode == PadMode::video,
-                      [safe] { if (safe != nullptr) safe->setPadMode (PadMode::video); });
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&morePadPages));
-    };
-    addAndMakeVisible (morePadPages);
+    padPageBtn.setTooltip ("Página de los pads: clic para elegir (Hot Cue, Roll, Slicer, Sampler, Stems…)"_u);
+    padPageBtn.onClick = [this] { showPadPageMenu(); };
+    padPageBtn.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    addAndMakeVisible (padPageBtn);
+    padPrev.setTooltip ("Página anterior"_u);
+    padNext.setTooltip ("Página siguiente"_u);
+    padPrev.onClick = [this] { stepPadPage (-1); };
+    padNext.onClick = [this] { stepPadPage (1); };
+    addAndMakeVisible (padPrev);
+    addAndMakeVisible (padNext);
 
     for (int p = 0; p < 8; ++p)
     {
@@ -610,16 +585,80 @@ void DeckView::nextPadPage()
                     ? padPageOrder.front() : *std::next (current));
 }
 
+juce::String DeckView::padPageName (PadMode m) const
+{
+    switch (m)
+    {
+        case PadMode::hotCue:          return "HOT CUES";
+        case PadMode::roll:            return "ROLL";
+        case PadMode::loop:            return "LOOP";
+        case PadMode::savedLoop:       return "SAVED LOOP";
+        case PadMode::jump:            return "BEAT JUMP";
+        case PadMode::cueLoop:         return "CUE LOOP";
+        case PadMode::slicer:          return "SLICER";
+        case PadMode::slicerLoop:      return "SLICER LOOP";
+        case PadMode::sampler:         return "SAMPLER";
+        case PadMode::velocitySampler: return "VELOCITY SAMPLER";
+        case PadMode::stems:           return "STEMS";
+        case PadMode::video:           return "VIDEO";
+    }
+    return {};
+}
+
+void DeckView::stepPadPage (int direction)
+{
+    std::vector<PadMode> pages;
+    for (auto m : padMenuOrder)
+        if (m != PadMode::video || videoMixer != nullptr) pages.push_back (m);
+    auto it = std::find (pages.begin(), pages.end(), padMode);
+    const int i = it == pages.end() ? 0 : (int) (it - pages.begin());
+    const int n = (int) pages.size();
+    setPadMode (pages[(size_t) (((i + direction) % n + n) % n)]);
+}
+
+void DeckView::showPadPageMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("PADS");
+    const auto safe = juce::Component::SafePointer<DeckView> (this);
+    for (auto m : padMenuOrder)
+    {
+        if (m == PadMode::stems || m == PadMode::loop) menu.addSeparator();
+        juce::String name = padPageName (m);
+        if (m == PadMode::stems) name << "  (voz, batería, bajo, melodía)"_u;
+        if (m == PadMode::video) name << "  (clips, capa " << juce::String (videoLayer() + 1) << ")";
+        menu.addItem (name, m != PadMode::video || videoMixer != nullptr, padMode == m,
+                      [safe, m] { if (safe != nullptr) safe->setPadMode (m); });
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&padPageBtn).withMinimumWidth (padPageBtn.getWidth()));
+}
+
+void DeckView::PadPageButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (colour (over || down ? Col::bgControlHover : Col::bgControl));
+    g.fillRoundedRectangle (r, Radius::md);
+    g.setColour (colour (Col::line));
+    g.drawRoundedRectangle (r, Radius::md, 1.0f);
+    auto in = r.reduced (8.0f, 0.0f);
+    Icons::draw (g, Icon::chevronDown, in.removeFromRight (10.0f).withSizeKeepingCentre (9, 9), colour (Col::textSecondary), 1.5f);
+    in.removeFromRight (6.0f);
+    g.setColour (tint);
+    g.fillRoundedRectangle (in.removeFromLeft (3.0f).withSizeKeepingCentre (3.0f, r.getHeight() - 10.0f), 1.5f);
+    in.removeFromLeft (7.0f);
+    auto f = font (Type::label, Weight::bold);
+    f.setExtraKerningFactor (0.05f);
+    Text::draw (g, getButtonText(), in, f, colour (Col::textPrimary));
+}
+
 void DeckView::setPadMode (PadMode m)
 {
     // SLICER LOOP keeps the 8-beat phrase looping while its page is on.
     if (padMode == PadMode::slicerLoop && m != PadMode::slicerLoop) deck.setPhraseLoop (false);
     if (m == PadMode::slicerLoop && padMode != PadMode::slicerLoop) deck.setPhraseLoop (true);
     padMode = m;
-    for (int t = 0; t < numPadModes; ++t)
-        if (auto& tab = padTabs[(size_t) t]) tab->setToggleState (t == (int) m, juce::dontSendNotification);
-    morePadPages.setToggleState (m == PadMode::loop || m == PadMode::jump || m == PadMode::stems || m == PadMode::video,
-                                   juce::dontSendNotification);
+    padPageBtn.setButtonText (padPageName (m));
+    padPageBtn.repaint();
     updatePads();
     resized();
 }
@@ -1488,28 +1527,11 @@ void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
     {
         auto pa = padArea;
         auto tabs = pa.removeFromTop (padPageRowsHeight);
-        const bool narrowPages = tabs.getWidth() < 280, tinyPages = tabs.getWidth() < 220;
-        padTabs[(size_t) PadMode::hotCue]->setButtonText (tinyPages ? "CUES" : "HOT CUE");
-        padTabs[(size_t) PadMode::sampler]->setButtonText (tinyPages ? "SMPL" : "SAMPLER");
-        padTabs[(size_t) PadMode::slicer]->setButtonText (tinyPages ? "SLICE" : "SLICER");
-        padTabs[(size_t) PadMode::cueLoop]->setButtonText (narrowPages ? "C.LOOP" : "CUE LOOP");
-        padTabs[(size_t) PadMode::savedLoop]->setButtonText (narrowPages ? "S.LOOP" : "SAVED LOOP");
-        padTabs[(size_t) PadMode::slicerLoop]->setButtonText (narrowPages ? "SL.LOOP" : "SLICER LOOP");
-        padTabs[(size_t) PadMode::velocitySampler]->setButtonText (narrowPages ? "VEL.SMP" : "VEL. SAMPLER");
-        morePadPages.setBounds (tabs.removeFromRight (22));
+        padNext.setBounds (tabs.removeFromRight (24));
+        padPrev.setBounds (tabs.removeFromRight (24));
         tabs.removeFromRight (Space::xs);
-        for (int row = 0; row < 2; ++row)
-        {
-            auto line = tabs.removeFromTop (padPageRowHeight);
-            const int width = (line.getWidth() - 3 * Space::xs) / 4;
-            for (int col = 0; col < 4; ++col)
-            {
-                const auto mode = padPageOrder[(size_t) (row * 4 + col)];
-                padTabs[(size_t) mode]->setBounds (col == 3 ? line : line.removeFromLeft (width));
-                line.removeFromLeft (Space::xs);
-            }
-            tabs.removeFromTop (2);
-        }
+        padPageBtn.tint = Theme::get().deckColour (deck.getIndex());
+        padPageBtn.setBounds (tabs);
         pa.removeFromTop (4);
         const int columns = viewLayout == ViewLayout::serato ? 8 : 4;
         const int padGap = columns == 8 ? Space::xs : Space::sm;

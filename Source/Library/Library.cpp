@@ -2,6 +2,7 @@
 #include "../Engine/FfmpegDecoder.h"
 #include "../Engine/AudioEngine.h"
 #include "../Engine/TrackAnalysis.h"
+#include "../Common/Performance.h"
 
 namespace om
 {
@@ -262,6 +263,17 @@ void Library::requestAnalysis (const TrackPtr& t, bool force)
         if (! aliveFlag->load())
             return;
 
+        // The performance profile decides how many tracks are analysed at once (1 on modest computers).
+        static std::atomic<int> running { 0 };
+        for (;;)
+        {
+            int r = running.load();
+            if (r < Performance::analysisJobs() && running.compare_exchange_weak (r, r + 1)) break;
+            if (! aliveFlag->load()) return;
+            juce::Thread::sleep (50);
+        }
+        struct Done { ~Done() { --running; } } done;
+
         juce::MessageManager::callAsync ([aliveFlag, weak]
         {
             if (auto tr = weak.lock(); tr && aliveFlag->load())
@@ -331,8 +343,7 @@ void Library::requestAnalysis (const TrackPtr& t, bool force)
                     tr->duration = duration;
                     if (! tr->gridEdited)
                     {
-                        tr->bpm = grid.bpm;
-                        tr->firstBeat = grid.firstBeatSeconds;
+                        tr->setGrid (grid);
                     }
                     tr->detectedKey = key;
                     tr->analysisVersion = currentAnalysisVersion;
@@ -455,6 +466,7 @@ void Library::save() const
         o->setProperty ("detectedKey", t->detectedKey);
         o->setProperty ("analysisVersion", t->analysisVersion);
         if (t->gridEdited) o->setProperty ("gridEdited", true);
+        if (t->tempoMap != nullptr) o->setProperty ("tempoMap", BeatGrid::anchorsToVar (t->tempoMap));
         trackArr.add (juce::var (o.release()));
     }
     root->setProperty ("tracks", trackArr);
@@ -526,6 +538,7 @@ void Library::load()
             t->detectedKey = o["detectedKey"].toString();
             t->analysisVersion = (int) o["analysisVersion"];
             t->gridEdited = (bool) o.getProperty ("gridEdited", false);
+            t->tempoMap = BeatGrid::anchorsFromVar (o["tempoMap"]);
 
             if (t->path().isNotEmpty() && byPath.count (t->path()) == 0)
             {

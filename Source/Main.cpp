@@ -1,5 +1,8 @@
+#include "Engine/BeatThis.h"
+#include "Engine/SincResampler.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "MainComponent.h"
+#include "Common/Performance.h"
 #include "UI/Theme/LookAndFeel.h"
 #include "Library/Library.h"
 #include "Library/GoogleDrive.h"
@@ -78,7 +81,7 @@ public:
     {
         // Headless tools may run next to the open app; the app itself stays single-instance.
         const auto cl = getCommandLineParameters();
-        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--quality-test") || cl.contains ("--gain-scan") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
+        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--quality-test") || cl.contains ("--perf-test") || cl.contains ("--scan-computer") || cl.contains ("--gain-scan") || cl.contains ("--grid-scan") || cl.contains ("--grid-compare") || cl.contains ("--beatthis-check") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -369,12 +372,91 @@ public:
             return;
         }
 
+        if (commandLine.contains ("--beatthis-check"))
+        {
+            // <prefix>.pcm (44.1 kHz mono float), .spect, .beat, .down from the reference implementation
+            const auto args = getCommandLineParameterArray();
+            const auto prefix = args[args.indexOf ("--beatthis-check") + 1].unquoted();
+            auto readF = [] (const juce::String& path)
+            {
+                juce::MemoryBlock mb;
+                juce::File (path).loadFileAsData (mb);
+                std::vector<float> v (mb.getSize() / 4);
+                std::memcpy (v.data(), mb.getData(), v.size() * 4);
+                return v;
+            };
+            const auto pcm = readF (prefix + ".pcm"), refS = readF (prefix + ".spect"), refB = readF (prefix + ".beat"), refD = readF (prefix + ".down");
+            std::cout << "modelo: " << om::BeatThis::modelFile().getFullPathName() << " disponible " << om::BeatThis::available() << std::endl;
+            juce::AudioBuffer<float> buf (1, (int) pcm.size());
+            buf.copyFrom (0, 0, pcm.data(), (int) pcm.size());
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto act = om::BeatThis::analyse (buf, 44100.0);
+            const auto t1 = juce::Time::getMillisecondCounterHiRes();
+            // spectrogram from the same 22.05 kHz path
+            std::vector<float> x22 ((size_t) (pcm.size() / 2));
+            const auto& sinc = om::SincResampler::get();
+            for (size_t i = 0; i < x22.size(); ++i) x22[i] = sinc.interpolate (pcm.data(), (int) pcm.size(), (double) i * 2.0, 2.0);
+            int frames = 0;
+            const auto sp = om::BeatThis::logMel (x22.data(), (int) x22.size(), frames);
+            double maxD = 0, sumD = 0, sumR = 0;
+            const size_t nS = juce::jmin (sp.size(), refS.size());
+            for (size_t i = 0; i < nS; ++i) { maxD = juce::jmax (maxD, (double) std::abs (sp[i] - refS[i])); sumD += std::abs (sp[i] - refS[i]); sumR += std::abs (refS[i]); }
+            std::cout << "espectrograma: frames " << frames << " (ref " << refS.size() / 128 << "), dif max " << maxD << ", dif media relativa " << sumD / juce::jmax (1.0e-9, sumR) << std::endl;
+            std::vector<float> b, d;
+            om::BeatThis::runNetwork (refS, (int) (refS.size() / 128), b, d);
+            double maxL = 0;
+            for (size_t i = 0; i < juce::jmin (b.size(), refB.size()); ++i) maxL = juce::jmax (maxL, (double) std::abs (b[i] - refB[i]));
+            std::cout << "red sobre el espectrograma de referencia: dif max de logits " << maxL << std::endl;
+            int agree = 0, peaksRef = 0;
+            auto sig = [] (float v) { return 1.0f / (1.0f + std::exp (-v)); };
+            for (size_t i = 0; i < juce::jmin (act.beat.size(), refB.size()); ++i)
+            {
+                const bool r = sig (refB[i]) > 0.5f, m = act.beat[i] > 0.5f;
+                peaksRef += r ? 1 : 0; agree += (r && m) ? 1 : 0;
+            }
+            std::cout << "cuadros de beat > 0,5: referencia " << peaksRef << ", coinciden " << agree << "; " << (t1 - t0) / 1000.0 << " s" << std::endl;
+            quit();
+            return;
+        }
+
+        if (commandLine.contains ("--grid-compare"))
+        {
+            const auto args = getCommandLineParameterArray();
+            const int at = args.indexOf ("--grid-compare");
+            setApplicationReturnValue (om::runGridCompare (juce::File (args[at + 1].unquoted()), juce::File (args[at + 2].unquoted())));
+            quit();
+            return;
+        }
+        if (commandLine.contains ("--grid-scan"))
+        {
+            const auto args = getCommandLineParameterArray();
+            const int at = args.indexOf ("--grid-scan");
+            const int count = args.size() > at + 2 ? args[at + 2].getIntValue() : 60;
+            setApplicationReturnValue (om::runGridScan (juce::File (args[at + 1].unquoted()), count > 0 ? count : 60,
+                                                        args.size() > at + 3 ? args[at + 3].getDoubleValue() : 0.0, args.size() > at + 4 ? args[at + 4].getDoubleValue() : 0.0));
+            quit();
+            return;
+        }
         if (commandLine.contains ("--gain-scan"))
         {
             const auto args = getCommandLineParameterArray();
             const int at = args.indexOf ("--gain-scan");
             const float target = args.size() > at + 2 ? args[at + 2].getFloatValue() : -9.0f;
             setApplicationReturnValue (om::runGainScan (juce::File (args[at + 1].unquoted()), target));
+            quit();
+            return;
+        }
+        if (commandLine.contains ("--scan-computer"))
+        {
+            const auto r = om::Performance::scan();
+            std::cout << r.summary().toRawUTF8() << std::endl << "Perfil: " << om::Performance::name (r.suggested) << std::endl;
+            quit();
+            return;
+        }
+        if (commandLine.contains ("--perf-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            setApplicationReturnValue (om::runPerfTest (juce::File (args[args.indexOf ("--perf-test") + 1].unquoted()), args.contains ("--stems")));
             quit();
             return;
         }
@@ -547,13 +629,15 @@ private:
         {
             snapshotComponent->showSettingsForSnapshot (st.upToFirstOccurrenceOf (":", false, false).getIntValue(),
                                                         st.fromFirstOccurrenceOf (":", false, false).getIntValue());
+            if (auto q = arg ("--settings-search"); q.isNotEmpty())
+                snapshotComponent->searchSettingsForSnapshot (q);
             if (st.endsWith (":wizard"))
                 snapshotComponent->openMappingWizardForSnapshot();
             if (st.endsWith (":assistant"))
                 snapshotComponent->openMapAssistantForSnapshot (juce::StringArray::fromTokens (arg ("--say"), "|", ""));
         }
         snapshotComponent->prepareSnapshot (juce::File (arg ("--load-a")), juce::File (arg ("--load-b")),
-                                            [this, out, w, h, automixShot = args.contains ("--automix"), gridShot = args.contains ("--grid-editor"), feedbackShot = args.contains ("--feedback"),
+                                            [this, out, w, h, automixShot = args.contains ("--automix"), gridShot = args.contains ("--grid-editor"), feedbackShot = args.contains ("--feedback"), noticeShot = arg ("--notice"),
                                              videoShot, trig = arg ("--trigger"), sweep = arg ("--panel-sweep")]
         {
             if (videoShot)
@@ -582,6 +666,9 @@ private:
             }
             if (feedbackShot)
                 snapshotHost->main().showFeedbackForSnapshot (true);
+            if (noticeShot.isNotEmpty())
+                snapshotHost->main().showNoticeForSnapshot (noticeShot.upToFirstOccurrenceOf (":", false, false),
+                                                            noticeShot.containsChar (':') ? noticeShot.fromFirstOccurrenceOf (":", false, false).getDoubleValue() : 1.2);
             if (automixShot)
             {
                 snapshotHost->main().showAutoMixForSnapshot();

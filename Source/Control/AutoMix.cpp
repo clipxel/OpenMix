@@ -109,8 +109,9 @@ juce::String AutoMix::modeName (Mode m)
 
 double AutoMix::beatSec (int deck) const
 {
-    const auto g = engine.deck (deck).getGrid();
-    return g.isValid() ? g.beatLengthSeconds() : 0.5;          // track seconds
+    auto& k = engine.deck (deck);
+    const auto g = k.getGrid();
+    return g.isValid() ? g.beatLengthAt (k.getPosition()) : 0.5;   // track seconds
 }
 
 double AutoMix::mixSeconds (int deck) const
@@ -142,12 +143,12 @@ double AutoMix::triggerPointOf (int deck) const
     if (! g.isValid()) return active == Mode::half ? k.getLength() * 0.5 : end - len;
 
     // Transitions start on a phrase (16 beats from a downbeat; 4 for short mixes), like a DJ would.
-    const double phrase = (activeBeats >= 16 ? 16 : 4) * g.beatLengthSeconds();
-    auto phraseAtOrBefore = [&] (double t) { return g.firstBeatSeconds + std::floor ((t - g.firstBeatSeconds) / phrase) * phrase; };
+    const double phraseBeats = activeBeats >= 16 ? 16 : 4;
+    auto phraseAtOrBefore = [&] (double t) { return g.timeOfBeat (std::floor (g.beatAt (t) / phraseBeats + 1.0e-7) * phraseBeats); };
     if (active == Mode::half)
     {
         const double mid = k.getLength() * 0.5;
-        const double a = phraseAtOrBefore (mid), b = a + phrase;
+        const double a = phraseAtOrBefore (mid), b = g.timeOfBeat (g.beatAt (a) + phraseBeats);
         return juce::jmin (std::abs (mid - a) <= std::abs (b - mid) ? a : b, phraseAtOrBefore (end - len));
     }
     return phraseAtOrBefore (end - len);
@@ -161,9 +162,7 @@ double AutoMix::startPointOf (int deck) const
     const auto grid = k.getGrid();
     if (grid.isValid())
     {
-        double first = grid.firstBeatSeconds;
-        while (first < 0.0) first += grid.beatLengthSeconds();
-        return first;
+        return juce::jmax (0.0, grid.timeOfBeat (std::ceil (grid.beatAt (0.0) - 1.0e-7)));   // first line in the track
     }
     return 0.0;
 }
@@ -348,9 +347,10 @@ void AutoMix::startIncoming()
     auto& out = engine.deck (onAir);
     auto& in = engine.deck (next);
     // Sync only between close tempos (±8 %): a 90 → 128 BPM jump is better without it.
-    const double bo = out.getEffectiveBpm(), bi = in.getGrid().bpm;
+    const double startAt = startPointOf (next);
+    const double bo = out.getEffectiveBpm(), bi = in.getGrid().bpmAt (startAt);
     const bool close = bo > 1.0 && bi > 1.0 && std::abs (bo / bi - 1.0) <= 0.08;
-    in.seek (startPointOf (next));
+    in.seek (startAt);
     in.setSync (close);
     in.setPlaying (true);
     engine.channel (next).fader = saved[(size_t) onAir].fader;

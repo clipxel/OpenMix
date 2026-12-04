@@ -75,7 +75,7 @@ namespace Stroke  { constexpr float hair = 1.0f, control = 1.0f, focus = 1.5f, k
 /** Control heights (points). Transport is the largest tier; secondary controls shrink. */
 namespace Size
 {
-    constexpr int topBar        = 38;
+    constexpr int topBar        = 46;
     constexpr int controlXs     = 18;
     constexpr int controlSm     = 22;
     constexpr int controlMd     = 26;

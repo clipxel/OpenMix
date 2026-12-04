@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MetadataReader.h"
+#include "../Engine/TrackAnalysis.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
 #include <memory>
@@ -27,7 +28,10 @@ struct Track
     std::array<double, 8> hotCues { -1, -1, -1, -1, -1, -1, -1, -1 };
     std::array<std::pair<double, double>, 8> savedLoops {};
     juce::String detectedKey;      // Camelot, from analysis
+    std::shared_ptr<const BeatGrid::Anchors> tempoMap;   // tempo changes of the grid (null: one tempo)
     bool gridEdited = false;       // corrected by hand: analysis never overwrites it
+    BeatGrid grid() const          { BeatGrid g { bpm, firstBeat }; g.anchors = tempoMap; return g; }
+    void setGrid (const BeatGrid& g) { bpm = g.bpm; firstBeat = g.firstBeatSeconds; tempoMap = g.isVariable() ? g.anchors : nullptr; }
     int analysisVersion = 0;       // bump Library::currentAnalysisVersion to re-analyse old entries
 
     // Tracks from an exported USB/SD: read-only, never stored in the local collection.
@@ -77,7 +81,7 @@ public:
     /** Redirects all persistence (used by headless snapshot runs so user data is untouched). */
     static void setDataFolderOverride (const juce::File&);
     static bool isAudioFile (const juce::File&);
-    static constexpr int currentAnalysisVersion = 7;   // … 5: whole-track attack fit, 6: grid fitted on the drawn hits + negative-phase fix + BPM 70–160
+    static constexpr int currentAnalysisVersion = 11;   // … 5: whole-track attack fit, 6: grid fitted on the drawn hits + negative-phase fix + BPM 70–160, 8: intro kicks settle beat vs off-beat, 9: Beat This! picks beat/off-beat and the downbeat, 10: tempo changes
 
     const std::vector<TrackPtr>& tracks() const noexcept   { return all; }
     TrackPtr find (const juce::String& path) const;
@@ -132,7 +136,7 @@ private:
     std::vector<HistoryEntry> played;
 
     juce::ThreadPool scanPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("OpenMix scan") };
-    juce::ThreadPool analysisPool { juce::ThreadPoolOptions{}.withNumberOfThreads (2).withThreadName ("OpenMix analysis") };
+    juce::ThreadPool analysisPool { juce::ThreadPoolOptions{}.withNumberOfThreads (2).withThreadName ("OpenMix analysis").withDesiredThreadPriority (juce::Thread::Priority::low) };
     std::atomic<int> scanJobs { 0 };
     int analysisQueued = 0;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);

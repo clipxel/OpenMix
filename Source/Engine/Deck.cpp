@@ -94,7 +94,7 @@ void Deck::setTrack (LoadedTrackPtr t)
         if (g.isValid() && cuePoint > 0.0)
         {
             const double b = g.timeOfBeat (std::round (g.beatAt (cuePoint)));
-            if (b >= 0.0 && std::abs (b - cuePoint) < g.beatLengthSeconds() * 0.5) cuePoint = b;
+            if (b >= 0.0 && std::abs (b - cuePoint) < g.beatLengthAt (cuePoint) * 0.5) cuePoint = b;
         }
     }
 
@@ -218,7 +218,7 @@ double Deck::getEffectiveBpm() const noexcept
 {
     if (! track || ! track->grid().isValid())
         return 0.0;
-    return track->grid().bpm * getTempoRatio();
+    return track->grid().bpmAt (getPosition()) * getTempoRatio();      // the tempo where the track is
 }
 
 void Deck::setSync (bool on)
@@ -459,14 +459,15 @@ void Deck::scaleLoop (double factor)
 
     loopEnd = loopStart.load() + len;
     if (track->grid().isValid())
-        autoLoopBeats = len / track->grid().beatLengthSeconds();
+        autoLoopBeats = track->grid().beatAt (loopEnd.load()) - track->grid().beatAt (loopStart.load());
 }
 
 double Deck::getLoopBeats() const noexcept
 {
     if (! track || ! track->grid().isValid())
         return 0.0;
-    return (loopEnd.load() - loopStart.load()) / track->grid().beatLengthSeconds();
+    const auto g = track->grid();
+    return g.beatAt (loopEnd.load()) - g.beatAt (loopStart.load());
 }
 
 void Deck::beatJump (double beats)
@@ -480,18 +481,26 @@ void Deck::setGrid (BeatGrid g)
 {
     if (! track || g.bpm < 20.0 || g.bpm > 400.0)
         return;
-    const double bar = 4.0 * 60.0 / g.bpm;
-    g.firstBeatSeconds = std::fmod (std::fmod (g.firstBeatSeconds, bar) + bar, bar);
+    if (! g.isVariable())
+    {
+        const double bar = 4.0 * 60.0 / g.bpm;
+        g.firstBeatSeconds = std::fmod (std::fmod (g.firstBeatSeconds, bar) + bar, bar);
+    }
     track->setGrid (g);
     if (onGridChanged) onGridChanged();
 }
 
 void Deck::shiftGrid (double seconds)
 {
-    auto g = getGrid();
+    const auto g = getGrid();
     if (! g.isValid()) return;
-    g.firstBeatSeconds += seconds;
-    setGrid (g);
+    setGrid (g.shifted (seconds));
+}
+
+void Deck::shiftGridBeats (double beats)
+{
+    const auto g = getGrid();
+    if (g.isValid()) setGrid (g.shiftedByBeats (beats));
 }
 
 void Deck::setBpmKeepingPlayhead (double bpm)
@@ -508,6 +517,13 @@ void Deck::setDownbeatHere()
 {
     auto g = getGrid();
     if (! track || ! g.isValid()) return;
+    if (g.isVariable())
+    {
+        // Lines onto the playhead, and that beat becomes a "1"; the tempo changes stay.
+        const double here = getPosition();
+        setGrid (g.shifted (here - g.nearestBeatTime (here)).renumberedForDownbeatAt (here));
+        return;
+    }
     g.firstBeatSeconds = getPosition();
     setGrid (g);
 }
@@ -522,7 +538,9 @@ void Deck::tapTempo()
     {
         // One tap: the grid moves so a bar starts right here (same BPM). More taps in time: the BPM.
         auto g = getGrid();
-        if (track && g.isValid())
+        if (track && g.isVariable())
+            setDownbeatHere();
+        else if (track && g.isValid())
         {
             const double bar = 4.0 * g.beatLengthSeconds();
             const double here = getPosition();
@@ -544,7 +562,8 @@ void Deck::loopMove (double beats)
 {
     if (! track || ! track->grid().isValid() || loopEnd.load() <= loopStart.load())
         return;
-    const auto d = beats * track->grid().beatLengthSeconds();
+    const auto g = track->grid();
+    const auto d = g.timeOfBeat (g.beatAt (loopStart.load()) + beats) - loopStart.load();
     const auto s0 = loopStart.load() + d, e0 = loopEnd.load() + d;
     if (s0 < 0.0 || e0 > getLength())
         return;
@@ -739,7 +758,7 @@ void Deck::applyJump (const LoadedTrack& t)
             break;
 
         case Jump::relativeBeats:
-            if (g.isValid()) target = cur + v * g.beatLengthSeconds();
+            if (g.isValid()) target = g.timeOfBeat (g.beatAt (cur) + v);
             break;
 
         case Jump::autoLoop:
@@ -752,7 +771,7 @@ void Deck::applyJump (const LoadedTrack& t)
             const double startBeat = quant ? std::floor (g.beatAt (cur) / res + 1.0e-7) * res : g.beatAt (cur);
             const double ls = juce::jmax (0.0, g.timeOfBeat (startBeat));
             loopStart = ls;
-            loopEnd = juce::jmin ((double) n / t.sampleRate, ls + v * g.beatLengthSeconds());
+            loopEnd = juce::jmin ((double) n / t.sampleRate, g.timeOfBeat (g.beatAt (ls) + v));
             loopActive = true;
             break;
         }
@@ -764,7 +783,7 @@ void Deck::applyJump (const LoadedTrack& t)
             if (! wasDisplaced) { slipPos = heardPos; wasDisplaced = true; slipWillReturn = true; }
             const double ls = juce::jmax (0.0, g.timeOfBeat (v));
             loopStart = ls;
-            loopEnd = juce::jmin ((double) n / t.sampleRate, ls + g.beatLengthSeconds());
+            loopEnd = juce::jmin ((double) n / t.sampleRate, g.timeOfBeat (g.beatAt (ls) + 1.0));
             loopActive = true;
             target = ls;
             break;
@@ -787,7 +806,7 @@ void Deck::applyJump (const LoadedTrack& t)
         {
             if (! g.isValid()) break;
             loopStart = v;
-            loopEnd = juce::jmin ((double) n / t.sampleRate, v + autoLoopBeats * g.beatLengthSeconds());
+            loopEnd = juce::jmin ((double) n / t.sampleRate, g.timeOfBeat (g.beatAt (v) + autoLoopBeats));
             loopActive = true;
             target = v;
             break;
@@ -855,7 +874,7 @@ double Deck::audioPositionSeconds() const noexcept
 
 double Deck::audioBpm() const noexcept
 {
-    return audioTrack != nullptr && audioTrack->grid().isValid() ? audioTrack->grid().bpm : 0.0;
+    return audioTrack != nullptr && audioTrack->grid().isValid() ? audioTrack->grid().bpmAt (audioPositionSeconds()) : 0.0;
 }
 
 void Deck::audioSetPitch (double p) noexcept
@@ -946,7 +965,7 @@ void Deck::render (float* left, float* right, int numSamples)
         const bool moving = playRequested.load();
         blockBeat = g.isValid() && moving ? g.beatAt (heardSec) : -1.0;
         blockBeatsPerSample = g.isValid() && moving
-            ? (g.bpm / 60.0) * (1.0 + pitch.load() + bend.load()) * (1.0 + phaseCorrection.load()) / outRate : 0.0;
+            ? (g.bpmAt (heardSec) / 60.0) * (1.0 + pitch.load() + bend.load()) * (1.0 + phaseCorrection.load()) / outRate : 0.0;
     }
 
     const double blockSeconds = (double) numSamples / outRate;
@@ -1259,7 +1278,7 @@ void Deck::render (float* left, float* right, int numSamples)
         }
 
         audible = ! hitEnd;
-        renderedBpm = t.grid().isValid() ? t.grid().bpm * (1.0 + pitch.load()) : 0.0;
+        renderedBpm = t.grid().isValid() ? t.grid().bpmAt (pos / t.sampleRate) * (1.0 + pitch.load()) : 0.0;
         publishedPos = juce::jlimit (0.0, (double) n - 1.0, heard) / t.sampleRate;
         publishedRate = hitEnd ? 0.0 : tempo;
         publishedAtMs = juce::Time::getMillisecondCounterHiRes();
@@ -1333,7 +1352,7 @@ void Deck::render (float* left, float* right, int numSamples)
     }
 
     audible = active && ! hitEnd;
-    renderedBpm = t.grid().isValid() ? t.grid().bpm * (1.0 + pitch.load()) : 0.0;
+    renderedBpm = t.grid().isValid() ? t.grid().bpmAt (pos / t.sampleRate) * (1.0 + pitch.load()) : 0.0;
     publishedPos = pos / t.sampleRate;
     publishedRate = active && ! hitEnd ? rate * outRate / t.sampleRate : 0.0;
     publishedAtMs = juce::Time::getMillisecondCounterHiRes();

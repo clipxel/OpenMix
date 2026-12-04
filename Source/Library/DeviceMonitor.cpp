@@ -132,8 +132,7 @@ void DeviceMonitor::applyRoots (const juce::Array<juce::File>& roots)
                     t->analysis = Track::Analysis::pending;
                     if (auto c = VolumeCueStore::entryFor (driveDb, t->file.getRelativePathFrom (root)); c && (c->analysedBpm > 0.0 || c->bpm > 0.0))
                     {
-                        t->bpm = c->bpm > 0.0 ? c->bpm : c->analysedBpm;
-                        t->firstBeat = c->bpm > 0.0 ? c->firstBeat : c->analysedFirst;
+                        t->setGrid (c->bpm > 0.0 ? c->editedGrid() : c->analysedGrid());
                         t->detectedKey = c->key;
                         t->analysis = Track::Analysis::done;
                     }

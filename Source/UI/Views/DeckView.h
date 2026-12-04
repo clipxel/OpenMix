@@ -114,8 +114,11 @@ private:
     static constexpr int numPadModes = 12;
     static constexpr std::array padPageOrder { PadMode::hotCue, PadMode::roll, PadMode::slicer, PadMode::sampler,
                                                PadMode::cueLoop, PadMode::savedLoop, PadMode::slicerLoop, PadMode::velocitySampler };
-    static constexpr int padPageRowHeight = 18;
-    static constexpr int padPageRowsHeight = 2 * padPageRowHeight + 2;
+    /** Every page in the order of the drop-down and the arrows. */
+    static constexpr std::array padMenuOrder { PadMode::hotCue, PadMode::savedLoop, PadMode::cueLoop, PadMode::roll, PadMode::slicer,
+                                               PadMode::slicerLoop, PadMode::sampler, PadMode::velocitySampler, PadMode::stems,
+                                               PadMode::loop, PadMode::jump, PadMode::video };
+    static constexpr int padPageRowsHeight = 24;
 
     void setPadMode (PadMode);
     void layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH);
@@ -172,8 +175,17 @@ private:
     Button jumpBack { {}, Icon::chevronLeft }, jumpFwd { {}, Icon::chevronRight };
 
     // Pads
-    std::array<std::unique_ptr<Button>, numPadModes> padTabs;
-    Button morePadPages { "…"_u };
+    /** The pad page, chosen from a drop-down (like VirtualDJ) or stepped with the arrows. */
+    struct PadPageButton : juce::Button
+    {
+        PadPageButton() : juce::Button ({}) {}
+        juce::Colour tint;
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+    } padPageBtn;
+    Button padPrev { {}, Icon::chevronLeft, Button::Style::ghost }, padNext { {}, Icon::chevronRight, Button::Style::ghost };
+    void showPadPageMenu();
+    void stepPadPage (int direction);
+    juce::String padPageName (PadMode) const;
     std::array<std::unique_ptr<Button>, 8> pads;
     PadMode padMode = PadMode::hotCue;
 

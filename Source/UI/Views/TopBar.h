@@ -7,7 +7,50 @@
 namespace om
 {
 
-/** Compact application bar: brand, system status, record, settings. */
+/** A rounded button of the top bar: icon, name and (for menus) a small arrow. Lit = tinted in its colour. */
+class BarChip : public juce::Button
+{
+public:
+    BarChip (const juce::String& name, Icon i, bool menu = false) : juce::Button (name), icon (i), chevron (menu) {}
+    void setLitColour (juce::Colour c)             { lit = c; repaint(); }
+    void setIconOnly (bool b)                      { iconOnly = b; repaint(); }
+    int idealWidth() const;
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+private:
+    Icon icon;
+    bool chevron, iconOnly = false;
+    juce::Colour lit;
+};
+
+/** One part of the status capsule: a small caption ("AUDIO") over what is going on, with a coloured dot.
+    The DSP part shows a little meter instead of a dot. */
+class StatusChip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit StatusChip (juce::String cap) : caption (std::move (cap)) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void set (const juce::String& text, juce::Colour, float meter = -1.0f);
+    int idealWidth() const;
+    std::function<void()> onClick;
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent& e) override   { if (onClick && contains (e.getPosition())) onClick(); }
+    void mouseEnter (const juce::MouseEvent&) override  { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override   { repaint(); }
+private:
+    juce::String caption, text;
+    juce::Colour col;
+    float meter = -1.0f;
+};
+
+/** REC: a red dot; while recording, a red capsule with the running time. */
+class RecButton : public juce::Button
+{
+public:
+    RecButton() : juce::Button ("REC") {}
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
+/** Application bar: brand, a status capsule (audio · controller · DSP), the clock, and on the right
+    the layout menus, the effects mode, VIDEO and AUTOMIX, REC, help and settings. */
 class TopBar : public juce::Component
 {
 public:
@@ -16,7 +59,7 @@ public:
     void refresh();
     void setControllerLibrary (const ControllerLibrary* lib) { controllerLib = lib; }
 
-    std::function<void (int section)> onOpenSettings;   // 0 audio, 1 appearance, 2 layout, 3 controllers, 4 diagnostics
+    std::function<void (int section)> onOpenSettings;   // SettingsPanel::Section: 0 general, 1 audio, 5 controllers, 6 info
     std::function<void()> onToggleRecord;
     std::function<void()> onToggleAutoMix;
     std::function<void()> onOpenFeedback;
@@ -35,17 +78,18 @@ public:
 
 private:
     AudioEngine& engine;
-    StatusPill audio, controllers, cpu;
-    Button rec { "REC", Icon::record, Button::Style::standard };
-    Button settings { {}, Icon::settings, Button::Style::ghost };
-    Button viewBtn { "VISTA" };
-    Button windowsBtn { "VENTANAS" };
-    Button automixBtn { "AUTOMIX" };
-    Button videoBtn { "VIDEO" };
+    StatusChip audio { "AUDIO" }, controllers { "CONTROLADOR" }, cpu { "DSP" };
+    RecButton rec;
+    BarChip settings { {}, Icon::settings };
+    BarChip viewBtn { "VISTA", Icon::layout, true };
+    BarChip windowsBtn { "VENTANAS", Icon::windows, true };
+    BarChip automixBtn { "AUTOMIX", Icon::automix };
+    BarChip videoBtn { "VIDEO", Icon::video };
     Segmented fxMode { { "BEAT FX", "3 FX" } };
-    Button helpBtn { {}, Icon::support, Button::Style::ghost };
+    BarChip helpBtn { {}, Icon::support };
     void showHelpMenu();
-    juce::Rectangle<int> brandArea;
+    juce::Rectangle<int> brandArea, statusBox, clockArea;
+    juce::String clockText;
     const ControllerLibrary* controllerLib = nullptr;
     juce::String lastControllerText;
     int lastMidiCount = -1;

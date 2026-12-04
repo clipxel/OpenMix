@@ -5,7 +5,7 @@ if(NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal macOS build" FORCE)
 endif()
 
-project(OpenMix VERSION 2.8.1 LANGUAGES C CXX)
+project(OpenMix VERSION 2.9.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -87,6 +87,22 @@ if(OPENMIX_ONNXRUNTIME_LIB)
         get_filename_component(ORT_NAME "${OPENMIX_ONNXRUNTIME_LIB}" NAME)
         add_custom_command(TARGET OpenMix POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENMIX_ONNXRUNTIME_LIB}" "$<TARGET_FILE_DIR:OpenMix>/${ORT_NAME}")
+    endif()
+endif()
+
+# Beat analysis: the Beat This! network (CPJKU, MIT) exported to ONNX. Pass the file with
+# -DOPENMIX_BEATTHIS_MODEL=<beat_this_small.onnx> (default: models/, exported from the official small0
+# checkpoint); it is bundled (Resources on Mac, next to the program
+# elsewhere). Without it the grid falls back to OpenMix's own analysis alone.
+set(OPENMIX_BEATTHIS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/beat_this_small.onnx" CACHE FILEPATH "Beat This! ONNX model to bundle (beat analysis)")
+if(OPENMIX_BEATTHIS_MODEL AND EXISTS "${OPENMIX_BEATTHIS_MODEL}")
+    if(APPLE)
+        add_custom_command(TARGET OpenMix POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:OpenMix>/Resources"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENMIX_BEATTHIS_MODEL}" "$<TARGET_BUNDLE_CONTENT_DIR:OpenMix>/Resources/beat_this_small.onnx")
+    else()
+        add_custom_command(TARGET OpenMix POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENMIX_BEATTHIS_MODEL}" "$<TARGET_FILE_DIR:OpenMix>/beat_this_small.onnx")
     endif()
 endif()
 

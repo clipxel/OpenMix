@@ -11,16 +11,19 @@
 #include "../../Control/KeyboardControl.h"
 #include "KeyboardMapView.h"
 #include "AudioSettingsView.h"
+#include "SettingsRows.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 namespace om
 {
 
-/** In-window settings sheet (no extra OS windows). Sections share the panel language. */
+/** In-window settings sheet (no extra OS windows). A search field and the sections on the left; each
+    section is a page of cards with one row per setting (title, explanation, control). Audio and
+    Controladores keep their own views under the same heading. */
 class SettingsPanel : public juce::Component, private juce::Timer
 {
 public:
-    enum Section { audio = 0, appearance, layout, controllers, diagnostics, help, numSections };
+    enum Section { general = 0, audio, sound, stems, appearance, controllers, info, help, numSections };
 
     SettingsPanel (AudioEngine&, Library&);
     ~SettingsPanel() override;
@@ -38,11 +41,19 @@ public:
     void setControllers (MidiEngine*, Actions*, KeyboardControl*);
     void setControllerLibrary (ControllerLibrary*);
     /** Diagnostics ▸ updates: check on launch (persisted by MainComponent). */
-    juce::ToggleButton updateToggle { juce::String::fromUTF8 ("Buscar actualizaciones al abrir OpenMix (te pregunta antes de actualizar)") };
+    Switch updateToggle;
     std::function<void()> onUpdateCheckChanged;
     std::function<void()> onOpenFeedback;
     std::function<void()> onControllerOnlineChanged;
+    /** Diagnostics ▸ performance profile: chosen by hand (0 COMPLETO, 1 NORMAL, 2 LIVIANO) or scan again. */
+    std::function<void (int)> onPerformanceChosen;
+    std::function<void()> onRescanComputer;
+    std::function<juce::String()> computerSummary;     // last scan, one line
+    void setScanning (bool);
+    void refreshPerformance();
     void close();
+    /** Snapshots: type this in the search field. */
+    void searchForSnapshot (const juce::String& t)  { searchField.setText (t, true); }
 
     // Layout section talks to the main window through these.
     std::function<Workspace&()> currentWorkspace;
@@ -62,14 +73,34 @@ private:
     void timerCallback() override;
     void setSection (int);
     void syncLayoutControls();
+    void buildPages();
+    void applySearch();
+    void layoutPages();
+    bool searching() const                         { return searchField.getText().trim().isNotEmpty(); }
+    void paintHeading (juce::Graphics&, juce::Rectangle<int>, const juce::String& title, const juce::String& sub, Icon);
 
     AudioEngine& engine;
     Library& library;
     int section = audio;
 
-    juce::Rectangle<int> sheet, nav, content;
-    std::array<std::unique_ptr<Button>, numSections> navButtons;
+    juce::Rectangle<int> sheet, nav, content, headingArea;
+    std::array<std::unique_ptr<NavItem>, numSections> navButtons;
     Button closeBtn { {}, Icon::close, Button::Style::ghost };
+    juce::TextEditor searchField;
+    juce::Viewport scroller;
+    juce::Component holder;                                       // the page(s) inside the scroller
+    std::array<std::unique_ptr<SettingsPage>, numSections> pages; // none for audio and controllers
+    std::unique_ptr<SettingsPage> shortcuts;                      // search: "open Audio / Controladores"
+    Button goAudio { "Abrir" }, goControllers { "Abrir" }, goKeys { "Abrir" };
+    int matches = 0;
+    struct SwatchRow : juce::Component
+    {
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            for (auto* c : getChildren()) { c->setBounds (r.removeFromLeft (getHeight())); r.removeFromLeft (10); }
+        }
+    } swatchRow;
 
     AudioSettingsView audioView { engine };
 
@@ -79,18 +110,18 @@ private:
 
     // Layout
     juce::Slider laneSlider;
-    Button resetSizes { juce::String::fromUTF8 ("Restablecer tamaños originales") };
+    Button resetSizes { "Restablecer" };
     Segmented xfCurve { { "SUAVE", "CORTE", "POTENCIA" } };
     Segmented limCeiling { { "-0.1 dBTP", "-0.5 dBTP", "-1.0 dBTP" } };
     Segmented autoGainLevel { { "-6", "-9", "-11", "-14" } };     // LUFS; -9 as rekordbox
     static constexpr float autoGainLevels[4] { -6.0f, -9.0f, -11.0f, -14.0f };
-    Button helpCommunity { "Unirme a la comunidad (WhatsApp)" }, helpInstagram { "Escribir por Instagram" }, helpReport { "Escribinos un comentario o reporte" }, helpDonate { juce::String::fromUTF8 ("♥  Apoyá OpenMix con una donación") };
+    Button helpCommunity { "Unirme" }, helpInstagram { "Abrir Instagram" }, helpReport { "Escribir" }, helpDonate { juce::String::fromUTF8 ("♥  Donar") };
+    Segmented perfSel { { "COMPLETO", "NORMAL", "LIVIANO" } };
+    Button rescanBtn { "Revisar de nuevo" };
+    bool scanning = false;
     Segmented stemMode { { juce::String::fromUTF8 ("RÁPIDO"), "CALIDAD" } };   // RÁPIDO by default (any computer)
     Segmented eqMode { { "FRECUENCIAS", "STEMS" } };
-    juce::ToggleButton stemAutoToggle { juce::String::fromUTF8 ("Separar cada tema al cargarlo (si el modelo ya está bajado)") };
-    juce::ToggleButton autoCueToggle { "Auto cue: al cargar un tema sin cue, ponerlo en el primer golpe" };
-    juce::ToggleButton mixHeadroomToggle { juce::String::fromUTF8 ("Margen al mezclar: con dos temas a fondo, el master baja 3 dB en vez de aplastarse") };
-    juce::ToggleButton autoGainToggle { juce::String::fromUTF8 ("Auto-gain al cargar · nivel (LUFS):") };
+    Switch stemAutoToggle, autoCueToggle, mixHeadroomToggle, autoGainToggle;
 
     // Controllers
     class BindingList;
@@ -103,20 +134,21 @@ private:
     std::unique_ptr<juce::FileChooser> importChooser;
     void importMapping (const juce::Array<juce::File>& files, const juce::String& controllerHint);
     std::unique_ptr<MappingWizardView> wizardView;
-    Button aiBtn { juce::String::fromUTF8 ("✎  Mapear escribiendo (IA, sin internet)") };
+    Button aiBtn { juce::String::fromUTF8 ("✎  Mapear escribiendo") };
     std::unique_ptr<MapAssistantView> assistantView;
     Button driverBtn { juce::String(), Icon::none };
     juce::String driverPage;
-    juce::ToggleButton onlineToggle { juce::String::fromUTF8 ("Al conectar un controlador, buscar su mapeo en internet (solo se descarga la lista pública de mapeos)") };
+    Switch onlineToggle;
     Actions* actions = nullptr;
     KeyboardControl* keyboard = nullptr;
     Segmented ctrlTab { { "MIDI", "TECLADO" } };
-    juce::ToggleButton vinylToggle { juce::String::fromUTF8 ("Modo vinilo en ambos decks (cada deck tiene su botón VINYL)") }, learnShift { "Capa SHIFT" };
+    Switch vinylToggle;
+    juce::ToggleButton learnShift { "Capa SHIFT" };
     Button learnBtn { "Aprender control", Icon::plus }, cancelLearnBtn { "Cancelar" };
     std::unique_ptr<BindingList> bindingList;
     std::unique_ptr<KeyboardMapView> keyMap;
     juce::ListBox bindingBox;
-    juce::Rectangle<int> monitorArea, ctrlStatusArea, ctrlListArea;
+    juce::Rectangle<int> monitorArea, ctrlStatusArea, ctrlListArea, mapCard, onlineArea;
     juce::String learnStatus;
 };
 

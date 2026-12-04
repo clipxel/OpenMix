@@ -106,6 +106,7 @@ public:
     // Beat-grid editing (message thread). Changes apply live and are persisted via onGridChanged.
     BeatGrid getGrid() const                      { return track ? track->grid() : BeatGrid {}; }
     void setGrid (BeatGrid);
+    void shiftGridBeats (double beats);           // e.g. ½: onto the off-beats, tempo changes kept
     void shiftGrid (double seconds);
     void setBpmKeepingPlayhead (double bpm);      // the beat nearest the playhead stays put
     void setDownbeatHere();

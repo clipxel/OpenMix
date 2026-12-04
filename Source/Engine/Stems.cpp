@@ -410,6 +410,10 @@ namespace
     juce::File modelPath (const ModelFile& m) { return StemSeparator::folder().getChildFile (m.name); }
 }
 
+// The beat analysis (BeatThis.cpp) uses the same runtime, with sessions made the same way.
+bool sharedOrtReady() { return Runtime::get().ok; }
+std::unique_ptr<Ort::Session> sharedOrtSession (const juce::File& model, int threads) { return makeSession (model, threads); }
+
 //==============================================================================
 struct StemSeparator::Job
 {

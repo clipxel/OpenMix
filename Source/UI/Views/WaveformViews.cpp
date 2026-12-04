@@ -121,7 +121,7 @@ void ScrollingWaveform::paint (juce::Graphics& g)
     const auto grid = track->grid();
     if (grid.isValid())
     {
-        const double bl = grid.beatLengthSeconds();
+        const double bl = grid.beatLengthAt (start);
         const bool dense = bl / spp < 6.0;
         for (double b = std::ceil (grid.beatAt (start)); grid.timeOfBeat (b) <= end; b += 1.0)
         {
@@ -215,7 +215,7 @@ double ScrollingWaveform::trackSecondsVisible() const
     // The lanes show the same number of BEATS (not seconds): two synced tracks scroll together, beat
     // under beat, whatever their tempos. The zoom (secondsVisible) is expressed at 120 BPM.
     const auto g = deck.getGrid();
-    return g.isValid() ? secondsVisible * 2.0 * g.beatLengthSeconds() : secondsVisible;
+    return g.isValid() ? secondsVisible * 2.0 * g.beatLengthAt (deck.getPosition()) : secondsVisible;
 }
 
 void ScrollingWaveform::mouseDown (const juce::MouseEvent& e)
@@ -338,7 +338,7 @@ void WaveformStrip::paint (juce::Graphics& g)
         if (lastDelta < 1.0)
         {
             auto& deckA = top();
-            const double beatMs = deckA.getGrid().isValid() ? 60000.0 / (deckA.getGrid().bpm * deckA.getTempoRatio()) : 500.0;
+            const double beatMs = deckA.getGrid().isValid() ? 60000.0 / (deckA.getGrid().bpmAt (deckA.getPosition()) * deckA.getTempoRatio()) : 500.0;
             const double ms = lastDelta * beatMs;
             const bool locked = std::abs (ms) < 10.0;
             const float x = cx + (float) lastDelta * bar.getWidth();

@@ -509,7 +509,9 @@ void AudioEngine::applySync()
                 }
 
                 // Tempo: follow the leader (half/double time aware).
-                double ratio = og.bpm * (1.0 + o.getPitch()) / dg.bpm;
+                // Each track's tempo where it is playing (grids with tempo changes follow the music).
+                const double oPos = o.audioPositionSeconds(), dPos = d.audioPositionSeconds();
+                double ratio = og.bpmAt (oPos) * (1.0 + o.getPitch()) / dg.bpmAt (dPos);
                 double beatScale = 1.0;
                 while (ratio > 1.5)  { ratio *= 0.5; beatScale *= 2.0; }
                 while (ratio < 0.75) { ratio *= 2.0; beatScale *= 0.5; }
@@ -527,8 +529,8 @@ void AudioEngine::applySync()
                 }
 
                 // Phase: keep beats locked continuously (not only when SYNC is pressed).
-                const double oBeat = og.beatAt (o.audioPositionSeconds()) / beatScale;
-                const double dBeat = dg.beatAt (d.audioPositionSeconds());
+                const double oBeat = og.beatAt (oPos) / beatScale;
+                const double dBeat = dg.beatAt (dPos);
                 double delta = (oBeat - std::floor (oBeat)) - (dBeat - std::floor (dBeat));
                 if (delta > 0.5)  delta -= 1.0;
                 if (delta < -0.5) delta += 1.0;
@@ -580,13 +582,13 @@ void AudioEngine::applySync()
                 // (SYNC pressed, or a jump on this deck). A deck on air is never cut by sync.
                 if (starting || engaged || justStarted)
                 {
-                    d.audioShiftSeconds (err * dg.beatLengthSeconds());     // aligned at once (silent if starting)
+                    d.audioShiftSeconds (err * dg.beatLengthAt (dPos));     // aligned at once (silent if starting)
                     d.audioSetPhaseCorrection (0.0);
                 }
                 else
                 {
                     // Hold the target phase against tiny drift (≤ 1 %, inaudible).
-                    const double errSeconds = err * dg.beatLengthSeconds() / ratio;
+                    const double errSeconds = err * dg.beatLengthAt (dPos) / ratio;
                     d.audioSetPhaseCorrection (juce::jlimit (-0.01, 0.01, errSeconds / 0.4));
                 }
             });

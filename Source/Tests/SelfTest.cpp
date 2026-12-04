@@ -1,5 +1,6 @@
 #include "SelfTest.h"
 #include "../Engine/AudioEngine.h"
+#include "../Engine/BeatThis.h"
 #include "../Engine/WindowsDecoder.h"
 #include "../Engine/FfmpegDecoder.h"
 #include "../Engine/VideoMixer.h"
@@ -764,11 +765,9 @@ int runAnalyzerBenchmark (const juce::File& usbRoot, int count, const juce::File
             if (d < -beat / 2) d += beat;
             phaseMs = d * 1000.0;                       // signed: + means OpenMix is late
             if (std::abs (phaseMs) <= 20.0) ++phaseOk;
-            double bd = std::fmod (std::abs (r.omFirst - r.rbBar), 4 * beat);
-            bd = juce::jmin (bd, 4 * beat - bd);
-            bar = bd <= 0.02;
-            if (bar) ++barOk;
             barOff = std::fmod (std::round ((r.omFirst - r.rbBar) / beat) + 400.0, 4.0);
+            bar = barOff == 0.0;                        // the same hit is the "1" (phase is measured apart)
+            if (bar) ++barOk;
         }
         else if (std::abs (r.omBpm * 2 - r.rbBpm) <= 0.2 || std::abs (r.omBpm / 2 - r.rbBpm) <= 0.1
                  || std::abs (r.omBpm * 1.5 - r.rbBpm) <= 0.2 || std::abs (r.omBpm / 1.5 - r.rbBpm) <= 0.2) ++octave;
@@ -935,6 +934,112 @@ int inspectUsbExport (const juce::File& root)
     return same ? 0 : 1;
 }
 
+/** Diagnostic for minimum requirements: how long each heavy job takes on this machine with one
+    track (decode, library analysis, Beat This!, deck load, live audio, stems) and how much faster
+    than real time the audio engine runs. */
+int runPerfTest (const juce::File& audio, bool withStems)
+{
+    AudioEngine engine;
+    auto now = [] { return juce::Time::getMillisecondCounterHiRes() / 1000.0; };
+    double t0 = now();
+    std::unique_ptr<juce::AudioFormatReader> reader (AudioEngine::openAudio (engine.getFormatManager(), audio));
+    if (reader == nullptr) { std::cout << "No se pudo leer el audio" << std::endl; return 1; }
+    auto t = std::make_shared<LoadedTrack>();
+    t->file = audio;
+    t->sampleRate = reader->sampleRate;
+    const int len = (int) reader->lengthInSamples;
+    t->audio.setSize (2, len);
+    reader->read (&t->audio, 0, len, 0, true, true);
+    const double minutes = len / reader->sampleRate / 60.0;
+    const double tDecode = now() - t0;
+
+    // Library analysis (what runs in the background for every track): ~11 kHz mono, grid and key.
+    t0 = now();
+    const int factor = juce::jmax (1, (int) std::floor (reader->sampleRate / 11025.0));
+    juce::AudioBuffer<float> mono (1, len / factor);
+    for (int i = 0; i < mono.getNumSamples(); ++i)
+    {
+        float acc = 0;
+        for (int k = 0; k < factor; ++k) acc += 0.5f * (t->audio.getSample (0, i * factor + k) + t->audio.getSample (1, i * factor + k));
+        mono.setSample (0, i, acc / (float) factor);
+    }
+    const double rateLow = reader->sampleRate / factor;
+    const double tDecim = now() - t0;
+    t0 = now();
+    const auto act = BeatThis::analyse (mono, rateLow);
+    const double tBeatThis = now() - t0;
+    t0 = now();
+    const auto grid = Analysis::detectBeatGrid (mono, rateLow);     // includes Beat This! when available
+    const double tGrid = now() - t0;
+    t0 = now();
+    const auto key = Analysis::detectKey (mono, rateLow);
+    const double tKey = now() - t0;
+
+    // Deck load extras (full rate): waveform, loudness, peaks.
+    t0 = now();
+    t->wave = Analysis::computeWaveform (t->audio, t->sampleRate);
+    t->loudnessLufs = Analysis::integratedLoudness (t->audio, t->sampleRate);
+    t->truePeakDb = Analysis::truePeakDb (t->audio);
+    const double tLoad = now() - t0;
+    t->setGrid (grid);
+
+    // Live audio: N decks playing at +3 % (key lock on), 20 s of output, one thread.
+    auto engineLoad = [&] (int decks, bool keyLock)
+    {
+        std::vector<std::unique_ptr<Deck>> d;
+        for (int i = 0; i < decks; ++i)
+        {
+            d.push_back (std::make_unique<Deck> (i));
+            d.back()->prepare (44100.0);
+            d.back()->setTrack (t);
+            d.back()->setKeyLock (keyLock);
+            d.back()->setPitch (0.03);
+            d.back()->setPlaying (true);
+        }
+        std::vector<float> l (512), r (512);
+        const int blocks = (int) (20.0 * 44100.0 / 512);
+        const double s0 = now();
+        for (int b = 0; b < blocks; ++b)
+            for (auto& x : d) x->render (l.data(), r.data(), 512);
+        return (now() - s0) / 20.0;           // fraction of real time used
+    };
+    const double e2 = engineLoad (2, false), e2k = engineLoad (2, true), e4k = engineLoad (4, true);
+
+    const bool bt = ! act.empty();
+    const double analysis = tDecode + tDecim + tGrid + tKey;
+    std::cout << juce::String ("Tema: " + audio.getFileName() + " (" + juce::String (minutes, 2) + " min)").toRawUTF8() << std::endl
+              << "Decodificar:            " << juce::String (tDecode, 2) << " s" << std::endl
+              << "Grilla (con " << (bt ? "Beat This!" : "solo DSP, sin Beat This!") << "): " << juce::String (tGrid, 2) << " s"
+              << (bt ? "  (la red sola: " + juce::String (tBeatThis, 2) + " s)" : juce::String()) << std::endl
+              << "Tonalidad:              " << juce::String (tKey, 2) << " s" << std::endl
+              << "ANALISIS DE BIBLIOTECA: " << juce::String (analysis, 2) << " s por tema  ("
+              << juce::String (analysis / minutes, 2) << " s por minuto de audio)" << std::endl
+              << "Carga al deck (onda, loudness, picos): " << juce::String (tLoad, 2) << " s" << std::endl
+              << "Audio en vivo (un nucleo): 2 decks " << juce::String (e2 * 100.0, 1) << " %, 2 decks con key lock "
+              << juce::String (e2k * 100.0, 1) << " %, 4 decks con key lock " << juce::String (e4k * 100.0, 1) << " %" << std::endl;
+    juce::ignoreUnused (key);
+
+    if (withStems && StemSeparator::runtimeAvailable())
+    {
+        auto& sep = engine.stemSeparator();
+        for (auto mode : { StemMode::fast, StemMode::quality })
+        {
+            if (! sep.modelInstalled (mode)) continue;
+            const double s0 = now();
+            double first = -1.0;
+            auto st = sep.separate (t, mode, [] { return 30.0; });
+            while (! st->isComplete() && ! st->hasFailed())
+            {
+                juce::Thread::sleep (5);
+                if (first < 0.0 && st->readyAt (30.0 * StemData::rate)) first = now() - s0;
+            }
+            std::cout << "Stems " << (mode == StemMode::fast ? "RAPIDO" : "CALIDAD") << ": primer tramo " << juce::String (first, 2)
+                      << " s, tema entero " << juce::String (now() - s0, 2) << " s" << std::endl;
+        }
+    }
+    return 0;
+}
+
 int runStemsTest (const juce::File& audio, bool fast, const juce::File& outDir)
 {
     AudioEngine engine;
@@ -986,6 +1091,139 @@ int runStemsTest (const juce::File& audio, bool fast, const juce::File& outDir)
 
 /** Diagnostic: what auto-gain does to every track of a folder: loudness, peak, the gain it applies
     and how hard one deck alone (fader up, nothing else) drives the master limiter. */
+int runGridCompare (const juce::File& tsv, const juce::File& reportFile)
+{
+    // Each line: file, BPM and first beat (ms) of a reference grid (e.g. rekordbox's own analysis).
+    // Same timeline as the reference: MP3 decoder delay handled like the USB benchmark.
+    struct Row { juce::File file; double refBpm = 0, refFirst = 0, bpm = 0, first = 0, refKick = 0, kick = 0; bool ok = false; };
+    std::vector<Row> rows;
+    for (auto& line : juce::StringArray::fromLines (tsv.loadFileAsString()))
+    {
+        auto c = juce::StringArray::fromTokens (line, "\t", "");
+        if (c.size() < 3 || c[1].getDoubleValue() <= 0) continue;
+        Row r; r.file = juce::File (c[0]); r.refBpm = c[1].getDoubleValue(); r.refFirst = c[2].getDoubleValue() / 1000.0;
+        if (c.size() >= 6 && c[5].getIntValue() > 1) continue;        // variable tempo in the reference: skip
+        rows.push_back (r);
+    }
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::atomic<int> done { 0 };
+    {
+        juce::ThreadPool pool (juce::ThreadPoolOptions{}.withNumberOfThreads (8));
+        for (auto& r : rows)
+            pool.addJob ([&fm, &done, &r]
+            {
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (r.file));
+                if (rd != nullptr)
+                {
+                    const int lead = Analysis::mp3TrimmedLeadSamples (r.file, *rd);
+                    const int pad = juce::jmax (0, lead), skip = juce::jmax (0, -lead), len = (int) rd->lengthInSamples;
+                    juce::AudioBuffer<float> buf ((int) std::min (2u, rd->numChannels), len - skip + pad);
+                    buf.clear();
+                    rd->read (&buf, pad, len - skip, skip, true, buf.getNumChannels() > 1);
+                    const auto g = Analysis::detectBeatGrid (buf, rd->sampleRate);
+                    r.bpm = g.bpm; r.first = g.firstBeatSeconds; r.ok = g.isValid();
+                    r.kick = Analysis::kickStartOffsetMs (buf, rd->sampleRate, g);
+                    r.refKick = Analysis::kickStartOffsetMs (buf, rd->sampleRate, { r.refBpm, r.refFirst });
+                }
+                ++done;
+            });
+        while (done.load() < (int) rows.size()) juce::Thread::sleep (200);
+    }
+    int n = 0, same = 0, w5 = 0, w10 = 0, w20 = 0;
+    std::vector<double> diffs, refKicks, kicks;
+    juce::String report = "diff_ms\tom_bpm\trb_bpm\tom_kick\trb_kick\tfile\n";
+    for (auto& r : rows)
+    {
+        if (! r.ok) continue;
+        ++n;
+        if (std::abs (r.bpm - r.refBpm) > 0.06) { report << "bpm\t" << r.bpm << "\t" << r.refBpm << "\t\t\t" << r.file.getFileName() << "\n"; continue; }
+        ++same;
+        const double beat = 60.0 / r.refBpm;
+        double d = std::fmod (r.first - r.refFirst, beat);
+        if (d > beat / 2) d -= beat;
+        if (d < -beat / 2) d += beat;
+        const double ms = d * 1000.0;          // + = OpenMix's line later than the reference
+        diffs.push_back (ms);
+        refKicks.push_back (r.refKick); kicks.push_back (r.kick);
+        if (std::abs (ms) <= 5) ++w5;
+        if (std::abs (ms) <= 10) ++w10;
+        if (std::abs (ms) <= 20) ++w20;
+        report << juce::String (ms, 1) << "\t" << juce::String (r.bpm, 2) << "\t" << juce::String (r.refBpm, 2) << "\t"
+               << juce::String (r.kick, 1) << "\t" << juce::String (r.refKick, 1) << "\t" << r.file.getFileName() << "\n";
+    }
+    reportFile.replaceWithText (report);
+    auto med = [] (std::vector<double> v) { if (v.empty()) return 0.0; std::sort (v.begin(), v.end()); return v[v.size() / 2]; };
+    auto pct = [] (int a, int b) { return juce::String (100.0 * a / juce::jmax (1, b), 1) + " %"; };
+    std::cout << n << " temas; mismo BPM: " << pct (same, n) << std::endl;
+    std::cout << "Fase (de los mismos BPM): a 5 ms " << pct (w5, same) << ", a 10 ms " << pct (w10, same) << ", a 20 ms " << pct (w20, same)
+              << "; mediana " << juce::String (med (diffs), 1) << " ms (+ = OpenMix mas tarde)" << std::endl;
+    std::cout << "Inicio del bombo respecto de la linea: referencia " << juce::String (med (refKicks), 1) << " ms, OpenMix " << juce::String (med (kicks), 1) << " ms" << std::endl;
+    return 0;
+}
+
+int runGridScan (const juce::File& folder, int maxTracks, double refBpm, double refFirstMs)
+{
+    // For each track: OpenMix's grid against the real start of the kicks (low band, 10 % of each hit),
+    // the drawn start of the hits, how far each hit wanders from the median (spread) and drift from the
+    // first third to the last. Two decks in sync line up their grids, so what matters is that the line
+    // sits on the start of the hit the same way in every track.
+    AudioEngine engine;
+    if (folder.existsAsFile())
+    {
+        const auto t = decode (engine, folder);
+        if (t == nullptr) return 1;
+        std::cout << Analysis::debugGrid (t->audio, t->sampleRate, refBpm > 0 ? BeatGrid { refBpm, refFirstMs / 1000.0 } : t->grid()).toRawUTF8() << std::endl;
+        const auto g = t->grid();
+        std::cout << "Grilla: " << g.bpm << " BPM, beat 0 en " << g.firstBeatSeconds << " s" << std::endl;
+        if (g.isVariable())
+            for (size_t i = 0; i < g.anchors->size(); ++i)
+            {
+                const auto& a = (*g.anchors)[i];
+                std::cout << "  " << juce::String (a.time, 3) << " s  beat " << a.beat;
+                if (i + 1 < g.anchors->size()) std::cout << "  -> " << juce::String (g.bpmAt (a.time + 1.0e-3), 2) << " BPM";
+                std::cout << std::endl;
+            }
+        return 0;
+    }
+    juce::Array<juce::File> files;
+    for (const auto& e : juce::RangedDirectoryIterator (folder, true, "*", juce::File::findFiles))
+        if (engine.getFormatManager().findFormatForFileExtension (e.getFile().getFileExtension()) != nullptr)
+            files.add (e.getFile());
+    files.sort();
+    std::vector<double> kicks, drawn;
+    int n = 0, bad = 0;
+    for (const auto& f : files)
+    {
+        if (n >= maxTracks) break;
+        const auto t = decode (engine, f);
+        if (t == nullptr || ! t->grid().isValid()) continue;
+        ++n;
+        const auto g = t->grid();
+        const double kick = Analysis::kickStartOffsetMs (t->audio, t->sampleRate, g);
+        const auto q = Analysis::evaluateGrid (t->audio, t->sampleRate, g);
+        kicks.push_back (kick);
+        if (q.hits >= 32) drawn.push_back (q.offsetMs);
+        const bool off = std::abs (kick) > 8.0 || std::abs (q.driftMs) > 8.0 || q.spreadMs > 8.0;
+        if (off) ++bad;
+        std::cout << (off ? "* " : "  ") << juce::String (g.bpm, 2).paddedLeft (' ', 7) << " BPM  bombo " << juce::String (kick, 1).paddedLeft (' ', 6)
+                  << " ms  dibujo " << juce::String (q.offsetMs, 1).paddedLeft (' ', 6) << " ms  dispersion " << juce::String (q.spreadMs, 1).paddedLeft (' ', 5)
+                  << " ms  deriva " << juce::String (q.driftMs, 1).paddedLeft (' ', 6) << " ms  golpes " << juce::String (q.hits).paddedLeft (' ', 4)
+                  << "  " << f.getFileName().substring (0, 55) << std::endl;
+    }
+    auto stats = [] (std::vector<double> v, const char* what)
+    {
+        if (v.empty()) return;
+        std::sort (v.begin(), v.end());
+        std::cout << what << ": mediana " << juce::String (v[v.size() / 2], 1) << " ms, del 10 al 90 % entre "
+                  << juce::String (v[v.size() / 10], 1) << " y " << juce::String (v[v.size() * 9 / 10], 1) << " ms" << std::endl;
+    };
+    std::cout << n << " temas, " << bad << " con la linea a mas de 8 ms del golpe, dispersos o con deriva" << std::endl;
+    stats (kicks, "Inicio del bombo respecto de la linea");
+    stats (drawn, "Inicio del golpe dibujado respecto de la linea");
+    return 0;
+}
+
 int runGainScan (const juce::File& folder, float targetLufs)
 {
     AudioEngine engine;

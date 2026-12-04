@@ -162,7 +162,7 @@ void ControllerScreens::sendClock (Screen& s, int deck)
     double phase = 0.0;
     if (const auto t = k.getTrack(); t != nullptr && t->grid().bpm > 0)
     {
-        const double beats = (pos - t->grid().firstBeatSeconds) * t->grid().bpm / 60.0;
+        const double beats = t->grid().beatAt (pos);
         phase = beats - std::floor (beats);
     }
     const double speed = k.isPlaying() ? 1.0 + k.getPitch() : 0.0;

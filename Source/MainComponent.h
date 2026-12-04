@@ -23,6 +23,8 @@
 #include "UI/Views/VideoMonitor.h"
 #include "Engine/VideoMixer.h"
 #include "UI/Views/FeedbackCard.h"
+#include "UI/Views/NoticeCard.h"
+#include "Common/Performance.h"
 #include "Library/VolumeCueStore.h"
 
 /** Main screen: top bar · stacked waveforms · [deck 1 | mixer | deck 2] · library.
@@ -50,6 +52,8 @@ public:
     void confirmQuit (std::function<void()> quit);
     void showFeedback (om::FeedbackCard::Kind, std::function<void()> after = {});
     void showFeedbackForSnapshot (bool goodbye)    { showFeedback (goodbye ? om::FeedbackCard::Kind::goodbye : om::FeedbackCard::Kind::report); }
+    /** Snapshots: the notice card ("update", "download" or "scan") with sample content, frozen mid-animation. */
+    void showNoticeForSnapshot (const juce::String& kind, double atSeconds);
     std::unique_ptr<juce::Component> gridEditorForSnapshot() { return deckA.makeGridEditor(); }
     void showAutoMixForSnapshot()                 { automixOpen = true; automix.add (libraryView.visibleTracks()); resized(); frame(); }
     void setViewForSnapshot (int value)           { current.layout = (om::ViewLayout) juce::jlimit (0, (int) om::viewLayoutNames.size() - 1, value); resized(); }
@@ -77,6 +81,7 @@ public:
         settingsPanel.show (section);
         if (section == om::SettingsPanel::controllers) settingsPanel.showControllerTab (tab);
     }
+    void searchSettingsForSnapshot (const juce::String& t) { settingsPanel.searchForSnapshot (t); }
     void openMappingWizardForSnapshot()          { settingsPanel.openMappingWizard(); }
     void openMapAssistantForSnapshot (const juce::StringArray& p) { settingsPanel.openMapAssistant (p); }
     void prepareSnapshot (const juce::File& a, const juce::File& b, std::function<void()> done,
@@ -86,6 +91,10 @@ private:
     class Splitter;
 
     void frame();
+    /** Measures the computer in the background and picks a performance profile (first launch, or asked). */
+    void scanComputer (bool firstTime);
+    /** Sets the profile and the defaults that go with it (stems on load, analysis). */
+    void applyPerformanceProfile (int profile);
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void controllersChanged();
@@ -197,13 +206,16 @@ private:
           [this] { automixOpen = false; resized(); } } };
     bool automixOpen = false;
     std::unique_ptr<om::FeedbackCard> feedback;
+    std::unique_ptr<om::NoticeCard> notice;
+    om::NoticeCard& showNotice();                  // a fresh card over the window
+    void closeNotice();
+    void showUpdateNotice (const juce::String& version, const juce::String& notes, juce::int64 bytes);
+    void showScanNotice (const om::Performance::Scan&);
     std::unique_ptr<om::MidiEngine> midi;     // not created in snapshot mode (no device access)
     std::unique_ptr<om::ControllerLibrary> controllerLib;   // plug and play: finds and installs mappings
     std::unique_ptr<om::ControllerScreens> controllerScreens;  // screens on the controller (Denon MCX8000)
     om::Updater updater;
     void updaterChanged();
-    std::unique_ptr<juce::AlertWindow> updateProgress;
-    double updateProgressValue = 0.0;
     om::SettingsPanel settingsPanel { engine, library };
     juce::TooltipWindow tooltips { this, 600 };
 

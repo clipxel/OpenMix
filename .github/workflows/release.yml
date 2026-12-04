@@ -200,6 +200,7 @@ jobs:
           mkdir -p dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
           lipo -archs "$APP/Contents/MacOS/OpenMix"                      # arm64 x86_64
           test -f "$APP/Contents/Frameworks/libonnxruntime.dylib"        # stems
+          test -f "$APP/Contents/Resources/beat_this_small.onnx"          # grilla (Beat This!)
           lipo -archs "$APP/Contents/Frameworks/libavformat.62.dylib"     # FFmpeg: arm64 x86_64
           # hdiutil a veces falla con "Resource busy" en los runners: reintentar.
           for i in 1 2 3 4 5; do
@@ -215,6 +216,7 @@ jobs:
           mkdir OpenMix
           cp "$EXE" OpenMix/
           cp ort/onnxruntime.dll OpenMix/
+          cp models/beat_this_small.onnx OpenMix/
           cp ffmpeg-out/*.dll OpenMix/
           cp LICENSE OpenMix/LICENSE.txt
           cp THIRD_PARTY_NOTICES.md OpenMix/
@@ -234,6 +236,7 @@ jobs:
           mkdir -p OpenMix
           cp "$EXE" OpenMix/openmix
           cp ort/libonnxruntime.so OpenMix/
+          cp models/beat_this_small.onnx OpenMix/
           cp ffmpeg-out/*.so.* OpenMix/
           cp Resources/AppIcon.png OpenMix/openmix.png
           cp LICENSE THIRD_PARTY_NOTICES.md OpenMix/
@@ -254,6 +257,7 @@ jobs:
           mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/openmix
           install -m 755 openmix ~/.local/bin/openmix
           install -m 644 libonnxruntime.so ~/.local/share/openmix/libonnxruntime.so
+          install -m 644 beat_this_small.onnx ~/.local/share/openmix/beat_this_small.onnx
           for f in libav*.so.* libswresample.so.* libswscale.so.*; do install -m 644 "$f" ~/.local/share/openmix/"$f"; done
           install -m 644 openmix.png ~/.local/share/openmix/openmix.png
           sed -e "s|^Exec=.*|Exec=$HOME/.local/bin/openmix|" -e "s|^Icon=.*|Icon=$HOME/.local/share/openmix/openmix.png|" \
@@ -262,6 +266,7 @@ jobs:
           EOF
           chmod +x OpenMix/openmix OpenMix/instalar.sh
           test -f OpenMix/libonnxruntime.so
+          test -f OpenMix/beat_this_small.onnx
           test -f OpenMix/libavformat.so.62
           tar -czf "OpenMix-$VERSION-Linux-x86_64.tar.gz" OpenMix
           echo "ASSET=OpenMix-$VERSION-Linux-x86_64.tar.gz" >> "$GITHUB_ENV"

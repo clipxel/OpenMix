@@ -1,4 +1,7 @@
 #include <iostream>
+#include "BeatThis.h"
+#include "../Common/Performance.h"
+#include <functional>
 #include "TrackAnalysis.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
@@ -947,6 +950,284 @@ static void refineTempoAndPhase (const Features& f, double& bpm, double& phase)
 
 }
 
+// Mean network probability on a set of lines (phase + k·step) across the track; each line takes the
+// best of the frames around it (the network works in 20 ms frames, the grid to the millisecond).
+static double activationOnLines (const std::vector<float>& a, double fps, double phase, double step)
+{
+    if (a.empty() || step <= 0.0) return 0.0;
+    double t = std::fmod (phase, step);
+    if (t < 0.0) t += step;
+    double sum = 0.0;
+    int n = 0;
+    for (; t * fps < (double) a.size() - 1.0; t += step)
+    {
+        const int c = (int) std::lround (t * fps);
+        float best = 0.0f;
+        for (int k = juce::jmax (0, c - 1); k <= juce::jmin ((int) a.size() - 1, c + 1); ++k)
+            best = juce::jmax (best, a[(size_t) k]);
+        sum += best;
+        ++n;
+    }
+    return n > 0 ? sum / n : 0.0;
+}
+
+// Tempo changes (a reggaetón that rises to 130, a live intro): the network marks every beat, the grid
+// found above holds the main stretch. Beats before or after that stretch at another tempo (8 or more,
+// over 4 s) become a tempo map that continues the grid's numbering, so bars and sync carry on across
+// the change. Null when the whole track keeps the grid's tempo.
+static std::shared_ptr<const BeatGrid::Anchors> tempoMapFromNetwork (const BeatThis::Activations& act, const BeatGrid& grid)
+{
+    const auto& p = act.beat;
+    if (p.size() < 200 || ! grid.isValid()) return {};
+
+    // Beats: peaks over 0.5 (±3 frames), placed between frames by a parabola.
+    std::vector<double> t;
+    for (int i = 1; i + 1 < (int) p.size(); ++i)
+    {
+        if (p[(size_t) i] < 0.5f) continue;
+        bool peak = true;
+        for (int k = juce::jmax (0, i - 3); k <= juce::jmin ((int) p.size() - 1, i + 3) && peak; ++k)
+            if (p[(size_t) k] > p[(size_t) i] || (p[(size_t) k] == p[(size_t) i] && k < i)) peak = false;
+        if (! peak) continue;
+        const double a = p[(size_t) i - 1], b = p[(size_t) i], c = p[(size_t) i + 1];
+        const double den = a - 2.0 * b + c;
+        const double off = std::abs (den) > 1.0e-9 ? juce::jlimit (-0.5, 0.5, 0.5 * (a - c) / den) : 0.0;
+        t.push_back ((i + off) / act.fps);
+    }
+    // A stray peak between two beats (an off-beat hit the network half believed) would count one beat too
+    // many and bend the tempo for seconds: a beat whose neighbours are only one beat apart is dropped.
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        std::vector<double> kept;
+        for (int i = 0; i < (int) t.size(); ++i)
+        {
+            if (i > 0 && i + 1 < (int) t.size())
+            {
+                std::vector<double> d;
+                for (int k = juce::jmax (1, i - 8); k <= juce::jmin ((int) t.size() - 1, i + 8); ++k) d.push_back (t[(size_t) k] - t[(size_t) k - 1]);
+                std::nth_element (d.begin(), d.begin() + (long) d.size() / 2, d.end());
+                if (t[(size_t) i + 1] - (kept.empty() ? t[(size_t) i - 1] : kept.back()) < 1.4 * d[d.size() / 2]) continue;
+            }
+            kept.push_back (t[(size_t) i]);
+        }
+        t.swap (kept);
+    }
+    const int n = (int) t.size();
+    if (n < 24) return {};
+
+    // The main stretch: the longest run of beats on the grid's lines (gaps of up to 3 misses).
+    const double beat = grid.beatLengthSeconds();
+    std::vector<bool> on ((size_t) n);
+    for (int i = 0; i < n; ++i)
+        on[(size_t) i] = std::abs (t[(size_t) i] - grid.nearestBeatTime (t[(size_t) i])) < juce::jmin (0.06, beat * 0.15);
+    int best0 = -1, best1 = -1, cur0 = -1, last = -1, misses = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (on[(size_t) i])
+        {
+            if (cur0 < 0) cur0 = i;
+            last = i;
+            misses = 0;
+            if (best0 < 0 || last - cur0 > best1 - best0) { best0 = cur0; best1 = last; }
+        }
+        else if (cur0 >= 0 && ++misses > 3) { cur0 = -1; misses = 0; }
+    }
+    if (best0 < 0 || best1 - best0 < 16) return {};
+
+    // Beat numbers continue from the grid's, counting the network's beats outwards (a gap of two beats counts two).
+    std::vector<double> num ((size_t) n, 0.0);
+    for (int i = best0; i <= best1; ++i) num[(size_t) i] = std::round (grid.beatAt (t[(size_t) i]));
+    auto localIbi = [&] (int i)
+    {
+        std::vector<double> d;
+        for (int k = juce::jmax (1, i - 3); k <= juce::jmin (n - 1, i + 4); ++k) d.push_back (t[(size_t) k] - t[(size_t) k - 1]);
+        std::nth_element (d.begin(), d.begin() + (long) d.size() / 2, d.end());
+        return d[d.size() / 2];
+    };
+    for (int i = best0 - 1; i >= 0; --i)
+        num[(size_t) i] = num[(size_t) i + 1] - juce::jmax (1.0, std::round ((t[(size_t) i + 1] - t[(size_t) i]) / localIbi (i + 1)));
+    for (int i = best1 + 1; i < n; ++i)
+        num[(size_t) i] = num[(size_t) i - 1] + juce::jmax (1.0, std::round ((t[(size_t) i] - t[(size_t) i - 1]) / localIbi (i)));
+
+    // Is a stretch outside really at another tempo? 8+ beats, 4+ s, median beat ≥ 3 % away from the grid's.
+    auto differs = [&] (int a, int b)
+    {
+        if (b - a + 1 < 8 || t[(size_t) b] - t[(size_t) a] < 4.0) return false;
+        int offGrid = 0;
+        for (int i = a; i <= b; ++i) offGrid += on[(size_t) i] ? 0 : 1;
+        const double med = (t[(size_t) b] - t[(size_t) a]) / (num[(size_t) b] - num[(size_t) a]);
+        return offGrid * 2 > b - a + 1 && std::abs (med / beat - 1.0) > 0.03;
+    };
+    const bool pre = best0 > 0 && differs (0, best0 - 1);
+    const bool post = best1 < n - 1 && differs (best1 + 1, n - 1);
+    if (! pre && ! post) return {};
+
+    // Smoothed times outside the main stretch (local straight line over ±4 beats: the network's 20 ms
+    // frames average out, a gradual rise is kept). The main stretch is the grid itself.
+    auto smooth = [&] (int i, int lo, int hi)
+    {
+        const int a = juce::jmax (lo, i - 4), b = juce::jmin (hi, i + 4);
+        double sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
+        for (int k = a; k <= b; ++k)
+        {
+            const double x = num[(size_t) k] - num[(size_t) i], y = t[(size_t) k];
+            sx += x; sy += y; sxx += x * x; sxy += x * y; m += 1;
+        }
+        const double den = m * sxx - sx * sx;
+        if (m < 3 || std::abs (den) < 1.0e-12) return t[(size_t) i];
+        const double slope = (m * sxy - sx * sy) / den;
+        return (sy - slope * sx) / m;
+    };
+    // Inside the main stretch the beats are the grid's lines: the smoothing near the join leans on them,
+    // so the rise lands on the grid without a jump.
+    for (int i = best0; i <= best1; ++i) t[(size_t) i] = grid.timeOfBeat (num[(size_t) i]);
+    // Steady stretches outside (the reggaetón before a rise): one straight line fitted over all their beats,
+    // so the tempo reads exactly (102.00, not 101.8 from two noisy beats). Producers work in whole BPM:
+    // a fit within 0.3 of one is set to it when the beats still sit on the line.
+    struct Steady { int a, b; double t0, spb; };
+    std::vector<Steady> steady;
+    auto fitLine = [&] (int a, int b, double& t0, double& spb)
+    {
+        double sx = 0, sy = 0, sxx = 0, sxy = 0, m = b - a + 1;
+        for (int k = a; k <= b; ++k) { const double x = num[(size_t) k] - num[(size_t) a], y = t[(size_t) k]; sx += x; sy += y; sxx += x * x; sxy += x * y; }
+        spb = (m * sxy - sx * sy) / (m * sxx - sx * sx);
+        t0 = (sy - spb * sx) / m;
+    };
+    auto worstOff = [&] (int a, int b, double t0, double spb)
+    {
+        double w = 0;
+        for (int k = a; k <= b; ++k) w = juce::jmax (w, std::abs (t[(size_t) k] - (t0 + spb * (num[(size_t) k] - num[(size_t) a]))));
+        return w;
+    };
+    auto findSteady = [&] (int lo, int hi)
+    {
+        for (int i = lo; i + 7 <= hi;)
+        {
+            int j = i + 7;
+            double t0 = 0, spb = 0;
+            fitLine (i, j, t0, spb);
+            if (worstOff (i, j, t0, spb) > 0.03) { ++i; continue; }
+            while (j + 1 <= hi)
+            {
+                double t1, s1;
+                fitLine (i, j + 1, t1, s1);
+                if (worstOff (i, j + 1, t1, s1) > 0.03) break;
+                ++j; t0 = t1; spb = s1;
+            }
+            if (t[(size_t) j] - t[(size_t) i] >= 4.0 && std::abs (spb / beat - 1.0) > 0.03)
+            {
+                const double whole = std::round (60.0 / spb);
+                if (std::abs (60.0 / spb - whole) < 0.3)
+                {
+                    // Same slope through the beats' centre.
+                    double c = 0;
+                    for (int k = i; k <= j; ++k) c += t[(size_t) k] - (60.0 / whole) * (num[(size_t) k] - num[(size_t) i]);
+                    c /= (j - i + 1);
+                    if (worstOff (i, j, c, 60.0 / whole) <= 0.035) { t0 = c; spb = 60.0 / whole; }
+                }
+                steady.push_back ({ i, j, t0, spb });
+                i = j + 1;
+            }
+            else ++i;
+        }
+    };
+    if (pre) findSteady (0, best0 - 3);
+    if (post) findSteady (best1 + 3, n - 1);
+    auto steadyAt = [&] (int i) -> const Steady* { for (const auto& s : steady) if (i >= s.a && i <= s.b) return &s; return nullptr; };
+
+    std::vector<BeatGrid::Anchor> pts;
+    std::vector<bool> fixedPt;
+    auto add = [&] (BeatGrid::Anchor a, bool fixed) { pts.push_back (a); fixedPt.push_back (fixed); };
+    auto outside = [&] (int i, int lo, int hi)
+    {
+        if (const auto* s = steadyAt (i))
+        {
+            if (i == s->a || i == s->b) add ({ s->t0 + s->spb * (num[(size_t) i] - num[(size_t) s->a]), num[(size_t) i] }, true);
+        }
+        else add ({ smooth (i, lo, hi), num[(size_t) i] }, false);
+    };
+    // The last beats before the join (and the first after it) are left out: the line simply runs into
+    // the grid instead of bumping where the network and the grid disagree by a few milliseconds.
+    if (pre) for (int i = 0; i < best0 - 2; ++i) outside (i, 0, best0 + 3);
+    add ({ grid.timeOfBeat (num[(size_t) best0]), num[(size_t) best0] }, true);
+    add ({ grid.timeOfBeat (num[(size_t) best1]), num[(size_t) best1] }, true);
+    if (post) for (int i = best1 + 3; i < n; ++i) outside (i, best1 - 3, n - 1);
+
+    // Strictly rising, then only the points where the tempo changes (within 8 ms); the ends of steady
+    // stretches and of the main grid always stay.
+    std::vector<BeatGrid::Anchor> rising;
+    std::vector<bool> keep;
+    for (size_t k = 0; k < pts.size(); ++k)
+    {
+        const auto& x = pts[k];
+        if (! rising.empty() && ! (x.time > rising.back().time + 0.05 && x.beat > rising.back().beat))
+        {
+            if (! fixedPt[k]) continue;
+            if (! keep.back()) { rising.pop_back(); keep.pop_back(); }     // a fixed point wins over a smoothed one
+            if (! rising.empty() && ! (x.time > rising.back().time + 0.05 && x.beat > rising.back().beat)) continue;
+        }
+        rising.push_back (x);
+        keep.push_back (fixedPt[k]);
+    }
+    if (rising.size() < 2) return {};
+    keep.front() = keep.back() = true;
+    std::function<void (size_t, size_t)> simplify = [&] (size_t a, size_t b)
+    {
+        if (b <= a + 1) return;
+        double worst = 0; size_t at = a;
+        for (size_t k = a + 1; k < b; ++k)
+        {
+            const auto& A = rising[a]; const auto& B = rising[b];
+            const double tl = A.time + (rising[k].beat - A.beat) * (B.time - A.time) / (B.beat - A.beat);
+            if (const double e = std::abs (rising[k].time - tl); e > worst) { worst = e; at = k; }
+        }
+        if (worst > 0.008) { keep[at] = true; simplify (a, at); simplify (at, b); }
+    };
+    for (size_t a = 0, b = 1; b < rising.size(); ++b)
+        if (keep[b]) { simplify (a, b); a = b; }
+    auto out = std::make_shared<BeatGrid::Anchors>();
+    for (size_t k = 0; k < rising.size(); ++k) if (keep[k]) out->push_back (rising[k]);
+    return out->size() >= 2 ? out : nullptr;
+}
+
+static int beatThisMode()
+{
+    static const int m = [] { const auto v = juce::SystemStats::getEnvironmentVariable ("OPENMIX_BT_MODE", "1"); return v.getIntValue(); }();
+    return m;
+}
+
+// The first strong low-band hits of the track (kick drums), at least 120 ms apart: how many sit on
+// the grid lines and how many halfway between them. Returns half a beat (seconds) when they clearly
+// say the grid is on the off-beat (6 or more of the first 8 there, at most one on the lines), else 0.
+static double intro4x4Shift (const Features& f, double bpm, double phase)
+{
+    if (bpm <= 0.0) return 0.0;
+    const auto env = kickEnvelopes (f);
+    const auto& k = env.kick;
+    if (k.size() < 1000) return 0.0;
+    std::vector<float> sorted (k);
+    const auto at = sorted.begin() + (long) ((double) sorted.size() * 0.995);
+    std::nth_element (sorted.begin(), at, sorted.end());
+    const float strong = *at * 0.5f;
+    if (strong <= 0.0f) return 0.0;
+    const double beat = 60.0 / bpm;
+    int on = 0, off = 0, n = 0;
+    double last = -1.0;
+    for (size_t i = 1; i + 1 < k.size() && n < 8; ++i)
+    {
+        if (k[i] < strong || k[i] < k[i - 1] || k[i] < k[i + 1]) continue;
+        const double t = (double) i / env.fps;
+        if (last >= 0.0 && t - last < 0.12) continue;
+        last = t;
+        ++n;
+        double ph = std::fmod (t - phase, beat) / beat;
+        if (ph < 0.0) ph += 1.0;
+        if (ph < 0.15 || ph > 0.85) ++on;
+        else if (ph > 0.35 && ph < 0.65) ++off;
+    }
+    return (n >= 8 && off >= 6 && on <= 1) ? beat * 0.5 : 0.0;
+}
+
 BeatGrid refineGrid (const juce::AudioBuffer<float>& audio, double sr, BeatGrid approx)
 {
     Features f;
@@ -1030,6 +1311,29 @@ BeatGrid detectBeatGrid (const juce::AudioBuffer<float>& audio, double sr, const
     while (bpm > 1.0 && bpm < 70.0) { bpm *= 2.0; beatSec = 60.0 / bpm; }
     beatSec = 60.0 / bpm;
 
+    // Beat or off-beat? In tech house, aftermixes and the like the off-beat bass hits as hard as the
+    // kick, and over the whole track it can win. Intros settle it: a DJ-friendly track starts with
+    // the kick alone. When the first strong low hits clearly fall half a beat away from the grid,
+    // the grid moves there (and is fitted to those hits again).
+    const auto act = beatThisMode() > 0 && Performance::neuralGrid() ? BeatThis::analyse (audio, sr, abortFlag) : BeatThis::Activations {};
+    if (aborted (abortFlag)) return grid;
+    double half = beatThisMode() == 1 && ! act.empty() ? 0.0 : intro4x4Shift (f, bpm, phase);
+    if (! act.empty())
+    {
+        // The network decides between the lines and the half-beat between them (where it is clear).
+        const double on = activationOnLines (act.beat, act.fps, phase + half, beatSec);
+        const double off = activationOnLines (act.beat, act.fps, phase + half + beatSec * 0.5, beatSec);
+        if (off > 0.2 && off > on * 1.3) half += beatSec * 0.5;
+    }
+    if (half != 0.0)
+    {
+        phase += half;
+        if (! fitGridToDrawnHits (audio, sr, bpm, phase))
+            if (const double d = drawnHitStart (audio, sr, bpm, phase); std::abs (d) > 0.003 && std::abs (d) < 0.016)
+                phase += d;
+        beatSec = 60.0 / bpm;
+    }
+
     // 6. Downbeat: harmonic change and low-band onsets favour the "1" of the bar.
     {
         // Phase may be negative (the first line before the file starts): wrap it, never clamp it.
@@ -1081,8 +1385,25 @@ BeatGrid detectBeatGrid (const juce::AudioBuffer<float>& audio, double sr, const
         }
     }
 
+    // The network's downbeats, where they clearly favour one beat of the four.
+    if (! act.empty())
+    {
+        const double firstBeat = std::fmod (std::fmod (phase, beatSec) + beatSec, beatSec);
+        std::array<double, 4> d {};
+        for (int b = 0; b < 4; ++b)
+            d[(size_t) b] = activationOnLines (act.downbeat, act.fps, firstBeat + b * beatSec, 4.0 * beatSec);
+        int best = 0;
+        for (int b = 1; b < 4; ++b) if (d[(size_t) b] > d[(size_t) best]) best = b;
+        double second = 0.0;
+        for (int b = 0; b < 4; ++b) if (b != best) second = juce::jmax (second, d[(size_t) b]);
+        if (d[(size_t) best] > 0.15 && d[(size_t) best] > second * 1.3)
+            phase = firstBeat + best * beatSec;
+    }
+
     grid.bpm = bpm;
     grid.firstBeatSeconds = std::fmod (std::fmod (phase, 4.0 * beatSec) + 4.0 * beatSec, 4.0 * beatSec);   // a downbeat, within the first bar
+    if (! act.empty())
+        grid.anchors = tempoMapFromNetwork (act, grid);
     return grid;
 }
 //==============================================================================
