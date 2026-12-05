@@ -383,7 +383,7 @@ void AutoMix::applyMix (double p)
             cn.eqHigh = juce::jmap (ramp (0.0, 0.5), 0.25f, saved[(size_t) n].high);
             co.eqLow  = p < 0.5 ? saved[(size_t) o].low : 0.0f;
             co.eqHigh = juce::jmap (ramp (0.5, 1.0), saved[(size_t) o].high, 0.2f);
-            co.filter = saved[(size_t) o].filter + 0.55f * ramp (0.7, 1.0);
+            co.filter = saved[(size_t) o].filter + 0.48f * ramp (0.7, 1.0);   // ≈ 540 Hz with the 24 dB filter
             break;
         }
 
@@ -392,7 +392,7 @@ void AutoMix::applyMix (double p)
         {
             auto& fx = engine.fx (o, 0);
             fx.wet = 0.9f * ramp (0.0, 0.5);
-            co.filter = saved[(size_t) o].filter + 0.35f * ramp (0.0, 0.5);
+            co.filter = saved[(size_t) o].filter + 0.3f * ramp (0.0, 0.5);    // ≈ 150 Hz with the 24 dB filter
             if (p >= 0.5 && ! cutDone)
             {
                 co.fader = 0.0f;                                      // cut on the bar: the FX tail keeps ringing

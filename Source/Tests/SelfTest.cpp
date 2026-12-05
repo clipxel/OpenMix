@@ -2038,6 +2038,39 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
         rep.check (maxDiff < 1.0e-6, "EQ al centro: el sonido pasa intacto (sin subir picos)", juce::String (maxDiff, 8));
     }
 
+    std::cout << "== Filtro de color al extremo" << std::endl;
+    {
+        // FILTER all the way down (LPF) or up (HPF): the channel is almost silent, as on a Pioneer mixer.
+        auto level = [&] (float knob)
+        {
+            ChannelStrip ch;
+            ch.prepare (sr, block);
+            ch.colorType = (int) ChannelStrip::Color::filter;
+            ch.colorOn = true;
+            ch.filter = knob;
+            std::vector<float> l (block), r (block);
+            double in = 0.0, out = 0.0;
+            for (int k = 0; k < 300; ++k)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const double tt = (double) (k * block + i) / sr;
+                    const auto w = [tt] (double f) { return std::sin (2.0 * juce::MathConstants<double>::pi * f * tt); };
+                    const float x = (float) (0.4 * w (55.0) + 0.3 * w (440.0) + 0.2 * w (3100.0) + 0.1 * w (9000.0));
+                    l[(size_t) i] = r[(size_t) i] = x;
+                    if (k >= 100) in += (double) x * x;
+                }
+                ch.processPreFader (l.data(), r.data(), block, 120.0);
+                if (k >= 100) for (int i = 0; i < block; ++i) out += (double) l[(size_t) i] * l[(size_t) i];
+            }
+            return 10.0 * std::log10 (out / in + 1.0e-12);
+        };
+        const double lo = level (-1.0f), hi = level (1.0f), mid = level (0.0f);
+        rep.check (lo < -24.0 && hi < -24.0 && std::abs (mid) < 0.1,
+                   "Filtro de color al extremo (LPF abajo, HPF arriba): el canal queda casi mudo"_u,
+                   "LPF " + juce::String (lo, 1) + " dB · HPF " + juce::String (hi, 1) + " dB · centro " + juce::String (mid, 2) + " dB");
+    }
+
     std::cout << "== Margen al mezclar" << std::endl;
     {
         // Two decks at full fader: the master sits at the power of one (−3 dB); one deck alone is untouched.
@@ -2821,8 +2854,36 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
                        "sigue " + juce::String (followPitch * 100.0, 2) + " % · solo " + juce::String (ownPitch * 100.0, 2) + " %");
         }
 
-        // Emergency SYNC: with SYNC already on and the track drifted by hand, pressing SYNC lines it up
-        // at once (and keeps SYNC on); holding it ≥ 0.6 s switches it off.
+        // SYNC always goes to the leader's real BPM, never double or half (130 with 80 → 80; 127 with 70 → 70).
+        {
+            juce::String got;
+            bool ok = true;
+            struct Case { double lead, own, want; };
+            for (auto [lead, own, want] : { Case { 80, 130, 80 }, Case { 94, 127, 94 }, Case { 70, 127, 70 }, Case { 124, 127, 124 },
+                                            Case { 163, 160, 163 }, Case { 160, 80, 160 } })
+            {
+                AudioEngine e8;
+                e8.prepareForTest (sr, block);
+                auto& da = e8.deck (0);
+                auto& db = e8.deck (1);
+                std::vector<float> zl (block), zr (block);
+                float* z2[2] = { zl.data(), zr.data() };
+                auto tl = sineTrack (200.0, 48000.0, 20.0, 0.3f); tl->setGrid ({ lead, 0.0 });
+                auto t127 = sineTrack (300.0, 48000.0, 20.0, 0.3f); t127->setGrid ({ own, 0.0 });
+                da.setTrack (tl); db.setTrack (t127);
+                db.setPitchRange (1.0);
+                da.setPlaying (true);
+                db.setSync (true);
+                for (int j = 0; j < 5; ++j) e8.audioDeviceIOCallbackWithContext (nullptr, 0, z2, 2, block, {});
+                const double bpm = own * (1.0 + db.getPitch());
+                ok = ok && std::abs (bpm - want) < 0.01;
+                got << juce::String (lead, 0) << "→" << juce::String (bpm, 1) << " ";
+            }
+            rep.check (ok, "SYNC siempre al BPM real del otro, nunca al doble ni a la mitad (130 con 80 → 80; 127 con 70 → 70)"_u, got.trim());
+        }
+
+        // SYNC is a toggle: pressed off it turns on and lines the track up; pressed on it turns off, and the
+        // other deck's tempo no longer moves this one.
         {
             AudioEngine e9;
             e9.prepareForTest (sr, block);
@@ -2832,36 +2893,86 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
             float* z2[2] = { zl.data(), zr.data() };
             auto runE = [&] (int k) { for (int j = 0; j < k; ++j) e9.audioDeviceIOCallbackWithContext (nullptr, 0, z2, 2, block, {}); };
             auto t1 = sineTrack (200.0, 48000.0, 30.0, 0.3f); t1->setGrid ({ 124.0, 0.0 });
-            auto t2 = sineTrack (300.0, 48000.0, 30.0, 0.3f); t2->setGrid ({ 124.0, 0.0 });
+            auto t2 = sineTrack (300.0, 48000.0, 30.0, 0.3f); t2->setGrid ({ 120.0, 0.0 });
             da.setTrack (t1); db.setTrack (t2);
+            db.setPitchRange (0.1);
             da.setPlaying (true);
             runE (20);
             db.setPlaying (true);
             db.syncPress(); db.syncRelease();
             runE (20);
-            auto phaseGap = [&]
-            {
-                double d = t1->grid().beatAt (da.getPosition()) - t2->grid().beatAt (db.getPosition());
-                d -= std::round (d);
-                return std::abs (d);
-            };
-            for (int j = 0; j < 60; ++j) { db.jogBend (1.0); runE (1); }   // pushed by hand: out of phase
-            db.jogBend (0.0);                                               // jog let go
-            runE (40);
-            const double drifted = phaseGap();
-            const double posBefore = db.getPosition();
-            db.syncPress(); db.syncRelease();                               // emergency press
+            const bool on = db.isSyncOn();
+            const double synced = db.getPitch();
+            db.syncPress(); db.syncRelease();                               // pressed again: off
             runE (2);
-            const bool noJump = std::abs (db.getPosition() - posBefore - 2.0 * block / sr * 1.2) < 0.05;   // dragged, never cut
-            runE ((int) (2.5 * sr / block));
-            const double fixed = phaseGap();
-            const bool stillOn = db.isSyncOn();
-            db.syncPress();
-            juce::Thread::sleep (650);
-            db.syncRelease();                                               // held: off
-            rep.check (drifted > 0.02 && fixed < 0.01 && noJump && stillOn && ! db.isSyncOn(),
-                       "SYNC de emergencia: ya activado, otro toque lo arrastra rápido a fase (sin saltos); mantenerlo lo apaga"_u,
-                       "corrido " + juce::String (drifted, 3) + " · después " + juce::String (fixed, 3) + " de beat");
+            const bool off = ! db.isSyncOn();
+            da.setPitch (0.05);                                             // the other deck changes tempo
+            runE (10);
+            const double after = db.getPitch();
+            rep.check (on && std::abs (synced - (124.0 / 120.0 - 1.0)) < 1.0e-6 && off && std::abs (after - synced) < 1.0e-9,
+                       "SYNC se prende y se apaga con el mismo botón; apagado, el tempo del otro deck ya no lo mueve"_u,
+                       "sync " + juce::String (synced * 100.0, 2) + " % · después " + juce::String (after * 100.0, 2) + " %");
+        }
+
+        // SYNC roles (Mariano). One deck in SYNC: it follows the other's pitch; its own fader does not move
+        // the other. Both in SYNC: they are linked — the fader or the pitch reset of either moves both
+        // (83 on air, a 127 track synced down to 83; its pitch reset takes both up to 127).
+        {
+            std::vector<float> zl (block), zr (block);
+            float* z2[2] = { zl.data(), zr.data() };
+            auto setup = [&] (AudioEngine& e, bool both)
+            {
+                e.prepareForTest (sr, block);
+                auto t83 = sineTrack (200.0, 48000.0, 40.0, 0.3f); t83->setGrid ({ 83.0, 0.0 });
+                auto t127 = sineTrack (300.0, 48000.0, 40.0, 0.3f); t127->setGrid ({ 127.0, 0.0 });
+                e.deck (0).setTrack (t83); e.deck (1).setTrack (t127);
+                e.deck (0).setPitchRange (0.5); e.deck (1).setPitchRange (0.5);
+                e.deck (0).setPlaying (true);
+                for (int j = 0; j < 20; ++j) e.audioDeviceIOCallbackWithContext (nullptr, 0, z2, 2, block, {});
+                if (both) e.deck (0).setSync (true);          // SYNC on the deck already playing: it keeps its tempo
+            };
+            juce::String info;
+            bool ok = true;
+
+            {   // one deck in SYNC
+                AudioEngine e; setup (e, false);
+                auto runE = [&] (int k) { for (int j = 0; j < k; ++j) e.audioDeviceIOCallbackWithContext (nullptr, 0, z2, 2, block, {}); };
+                auto& da = e.deck (0); auto& db = e.deck (1);
+                runE (20); db.setPlaying (true); db.syncPress(); db.syncRelease(); runE (20);
+                da.pitchFader (0.1); runE (5);                                   // the other's pitch moves it
+                const double follow = db.getEffectiveBpm();
+                db.pitchFader (0.3); runE (5);                                   // its own fader: the other stays
+                const double aStays = da.getEffectiveBpm();
+                ok = ok && std::abs (follow - 83.0 * 1.1) < 0.05 && std::abs (aStays - 83.0 * 1.1) < 0.05;
+                info << "uno: sigue " << juce::String (follow, 1) << ", A " << juce::String (aStays, 1);
+            }
+            {   // both in SYNC: B's fader moves both
+                AudioEngine e; setup (e, true);
+                auto runE = [&] (int k) { for (int j = 0; j < k; ++j) e.audioDeviceIOCallbackWithContext (nullptr, 0, z2, 2, block, {}); };
+                auto& da = e.deck (0); auto& db = e.deck (1);
+                runE (20); db.setPlaying (true); db.syncPress(); db.syncRelease(); runE (20);
+                db.pitchFader (100.0 / 127.0 - 1.0); runE (5);
+                const double a = da.getEffectiveBpm(), b = db.getEffectiveBpm();
+                da.pitchFader (0.0); runE (5);                                   // A's fader moves both too
+                const double a2 = da.getEffectiveBpm(), b2 = db.getEffectiveBpm();
+                ok = ok && std::abs (a - 100.0) < 0.05 && std::abs (b - 100.0) < 0.05 && std::abs (a2 - 83.0) < 0.05 && std::abs (b2 - 83.0) < 0.05;
+                info << " · dos (fader B): " << juce::String (a, 1) << "/" << juce::String (b, 1) << ", (fader A) " << juce::String (a2, 1) << "/" << juce::String (b2, 1);
+            }
+            {   // both in SYNC: B's pitch reset climbs both to 127
+                AudioEngine e; setup (e, true);
+                auto runE = [&] (int k) { for (int j = 0; j < k; ++j) e.audioDeviceIOCallbackWithContext (nullptr, 0, z2, 2, block, {}); };
+                auto& da = e.deck (0); auto& db = e.deck (1);
+                runE (20); db.setPlaying (true); db.syncPress(); db.syncRelease(); runE (20);
+                db.pitchResetPressed();
+                runE ((int) (2.0 * sr / block));
+                const double midA = da.getEffectiveBpm(), midB = db.getEffectiveBpm();
+                runE ((int) (6.0 * sr / block));
+                const double a = da.getEffectiveBpm(), b = db.getEffectiveBpm();
+                ok = ok && midA > 85.0 && midA < 126.0 && std::abs (midA - midB) < 0.05 && std::abs (a - 127.0) < 0.05 && std::abs (b - 127.0) < 0.05
+                        && da.isSyncOn() && db.isSyncOn();
+                info << " · subida " << juce::String (midA, 1) << " → " << juce::String (a, 1) << "/" << juce::String (b, 1);
+            }
+            rep.check (ok, "SYNC en un deck sigue al otro; SYNC en los dos los une (pitch y vuelta a 0 mueven a los dos)"_u, info);
         }
 
         // Pitch fader with SYNC on (sync has the track at −10 %): the fader elsewhere does nothing; once it
@@ -5162,9 +5273,9 @@ int simulateLibrary (const juce::String& only)
                 if (p->encoding == MidiBinding::Encoding::absolute7 || p->encoding == MidiBinding::Encoding::absolute14)
                 {
                     const float cur = actions.currentValue ("pitch", d);
-                    glide (*p, cur >= 0.0f ? cur : 0.5f, 0.05f);
+                    glide (*p, cur >= 0.0f ? cur : 0.5f, 0.05f); runE (2);
                     const double low = deck.getTempoRatio();
-                    glide (*p, 0.05f, 0.95f);
+                    glide (*p, 0.05f, 0.95f); runE (2);
                     const double high = deck.getTempoRatio();
                     if (std::abs (high - low) < 1e-4) problem ("decks", "el pitch no cambia el tempo" + tag);
                     else (low < high ? pitchUp : pitchDown)++;

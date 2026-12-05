@@ -266,7 +266,24 @@ void Deck::pitchResetPressed()
     const auto now = juce::Time::getMillisecondCounter();
     const bool second = isPitchGliding() || now - lastPitchResetMs < 400;
     lastPitchResetMs = now;
-    if (isSyncOn()) setSync (false);              // the tempo is the DJ's again
+    if (isSyncOn() && syncRole.load() == syncLeads)
+    {
+        // It rules the tempo: its own gentle glide, the synced decks follow.
+        if (second || std::abs (pitch.load()) < 1.0e-6) { setPitch (0.0); return; }
+        pitchGlide = juce::jmax (0.01, std::abs (pitch.load()) / 6.0);
+        return;
+    }
+    if (isSyncOn() && syncRole.load() == syncLinked && track && track->grid().isValid())
+    {
+        // Both in SYNC (Mariano): this track goes back to its own tempo and the deck it is synced with comes
+        // along (a 127 track pulled down to 83 brings the 83 one up to 127 for a climb). SYNC stays on.
+        const double own = track->grid().bpmAt (getPosition());
+        const double cur = own * (1.0 + pitch.load());
+        syncTargetRate = second ? 0.0 : juce::jmax (own * 0.01, std::abs (own - cur) / 6.0);
+        syncTargetBpm = own;
+        return;
+    }
+    if (isSyncOn()) setSync (false);              // following a deck that is not in SYNC: the tempo is the DJ's again
     if (second || std::abs (pitch.load()) < 1.0e-6)
     {
         setPitch (0.0);
@@ -296,6 +313,7 @@ void Deck::setSync (bool on)
         return;
 
     syncOn = on;
+    if (! on) syncTargetBpm = 0.0;
     if (on)
     {
         syncStamp = (juce::int64) juce::Time::getHighResolutionTicks();
@@ -305,24 +323,37 @@ void Deck::setSync (bool on)
 
 void Deck::syncPress()
 {
+    // A toggle (Mariano): pressed off, it turns SYNC on and drags the beat into place; pressed on, it
+    // turns SYNC off, so moving the other deck's tempo no longer moves this one.
     syncPressedAt = juce::Time::getMillisecondCounterHiRes();
-    syncWasOnAtPress = syncOn.load();
-    if (syncWasOnAtPress)
-    {
-        syncStamp = (juce::int64) juce::Time::getHighResolutionTicks();
-        syncEngaged = true;                     // the engine jumps the phase into place on its next block
-    }
-    else
-        setSync (true);
+    syncWasOnAtPress = false;
+    setSync (! syncOn.load());
 }
 
 void Deck::pitchFader (double p)
 {
     const double before = lastFaderPitch;
     lastFaderPitch = p;
+    if (syncOn.load() && track && track->grid().isValid())
+    {
+        const int role = syncRole.load();
+        if (role == syncLeads)
+        {
+            setPitch (p);                          // it rules the tempo: the synced decks follow
+            return;
+        }
+        if (role == syncLinked)
+        {
+            // Both decks in SYNC: this fader moves the pair (the engine moves the other one so this
+            // track reaches the tempo asked for).
+            syncTargetRate = 0.0;
+            syncTargetBpm = track->grid().bpmAt (getPosition()) * (1.0 + p);
+            return;
+        }
+    }
     if (syncOn.load())
     {
-        // Caught: the fader reached the tempo sync set (within 5 % of the range: ½ % pitch at ±10 %),
+        // Synced to a deck that is not: this fader waits. Caught: the fader reached the tempo sync set (within 5 % of the range: ½ % pitch at ±10 %),
         // or went across it between two readings (a fast move).
         const double cur = getPitch();
         const double near = juce::jmax (0.001, getPitchRange() * 0.05);
@@ -1044,7 +1075,8 @@ void Deck::render (float* left, float* right, int numSamples)
     if (const double glide = pitchGlide.load(); glide > 0.0)
     {
         const double p = pitch.load(), stepP = glide * blockSeconds;
-        if (syncOn.load() || std::abs (p) <= stepP) { pitch = syncOn.load() ? p : 0.0; pitchGlide = 0.0; }
+        const bool held = syncOn.load() && syncRole.load() != syncLeads;   // a follower's tempo is sync's
+        if (held || std::abs (p) <= stepP) { pitch = held ? p : 0.0; pitchGlide = 0.0; }
         else pitch = p - std::copysign (stepP, p);
     }
 

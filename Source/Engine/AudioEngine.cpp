@@ -471,6 +471,7 @@ void AudioEngine::applySync()
 
         if (! d.isSyncOn())
         {
+            d.setSyncRole (Deck::syncNone);
             catchingUp[(size_t) i] = false;
             d.audioSetPhaseCorrection (0.0);
             continue;
@@ -488,6 +489,8 @@ void AudioEngine::applySync()
 
         if (dLeads)
         {
+            d.setSyncRole (Deck::syncLeads);
+            d.clearSyncTarget();
             if (d.consumeJustLoaded())
                 d.audioSetPitch (0.0);              // nothing to follow: the new track plays at its own tempo
             d.consumeSyncEngaged();
@@ -495,6 +498,8 @@ void AudioEngine::applySync()
             continue;
         }
 
+        d.setSyncRole (o.isSyncOn() ? Deck::syncLinked : Deck::syncFollows);
+        if (! o.isSyncOn()) d.clearSyncTarget();     // following alone: its own pitch does not move the other
         bool otherHasGrid = false, ran = false;
         d.withAudioLock ([&]
         {
@@ -514,9 +519,25 @@ void AudioEngine::applySync()
                 const double oPos = o.audioPositionSeconds(), dPos = d.audioPositionSeconds();
                 double ratio = og.bpmAt (oPos) * (1.0 + o.getPitch()) / dg.bpmAt (dPos);
                 if (! (ratio > 0.01)) return;          // leader stopped with its pitch fader at −100 %
-                double beatScale = 1.0;
-                while (ratio > 1.5)  { ratio *= 0.5; beatScale *= 2.0; }
-                while (ratio < 0.75) { ratio *= 2.0; beatScale *= 0.5; }
+                // Always the leader's real BPM (130 with 80 → 80): never double or half time.
+                const double beatScale = 1.0;
+                // Pitch reset on this synced deck: it heads back to its own tempo and takes the deck it
+                // follows along (same proportion, so they stay locked).
+                if (const double target = d.getSyncTargetBpm(); target > 0.0)
+                {
+                    const double oBpm = og.bpmAt (oPos);
+                    const double oldEff = oBpm * (1.0 + o.getPitch());
+                    const double want = target * beatScale;
+                    const double rate = d.getSyncTargetRate() * beatScale;
+                    const double step = rate > 0.0 ? rate * (double) syncBlockSamples / juce::jmax (1.0, currentRate.load()) : 1.0e9;
+                    const double newEff = std::abs (want - oldEff) <= step ? want : oldEff + (want > oldEff ? step : -step);
+                    if (newEff == want) d.clearSyncTarget();
+                    if (oBpm > 0.0 && oldEff > 0.0)
+                    {
+                        o.audioSetPitch (newEff / oBpm - 1.0);
+                        ratio *= newEff / oldEff;
+                    }
+                }
                 d.audioSetPitch (ratio - 1.0);
 
                 d.consumeJustLoaded();
@@ -634,6 +655,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int, fl
     if (numOutputChannels < 2 || outputs[0] == nullptr || outputs[1] == nullptr || numSamples > deckBuf.getNumSamples())
         return;
 
+    syncBlockSamples = numSamples;
     applySync();
 
     masterBuf.clear (0, numSamples);

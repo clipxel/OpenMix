@@ -211,6 +211,7 @@ private:
     void timerCallback() override;
     void updateStatus();
     void applySync();
+    int syncBlockSamples = 512;                  // the block applySync runs for (sync glides)
 
     juce::AudioDeviceManager deviceManager;
     juce::AudioFormatManager formatManager;

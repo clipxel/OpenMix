@@ -36,6 +36,8 @@ void ChannelStrip::prepare (double sampleRate, int maxBlock)
 
     svf.prepare (spec);
     svf.setResonance (0.95f);
+    svf2.prepare (spec);
+    svf2.setResonance (0.7071f);
 
     for (auto* s : { &gLow, &gMid, &gHigh, &gTrim, &filterMix, &eqMix })
         s->reset (sampleRate, 0.02);
@@ -104,13 +106,16 @@ void ChannelStrip::processPreFader (float* l, float* r, int n, double deckBpm)
     {
         const bool hp = fk > 0.0f;
         if ((lastFilterKnob > 0.0f) != hp || std::abs (lastFilterKnob) <= 0.03f)
-            svf.setType (hp ? juce::dsp::StateVariableTPTFilterType::highpass
-                            : juce::dsp::StateVariableTPTFilterType::lowpass);
+            for (auto* f : { &svf, &svf2 })
+                f->setType (hp ? juce::dsp::StateVariableTPTFilterType::highpass
+                               : juce::dsp::StateVariableTPTFilterType::lowpass);
 
+        // All the way down (LPF) or up (HPF) the channel is almost silent, as on a Pioneer mixer.
         const float a = std::abs (fk);
-        const float cutoff = hp ? 20.0f * std::pow (8000.0f / 20.0f, a)
-                                : 20000.0f * std::pow (80.0f / 20000.0f, a);
-        svf.setCutoffFrequency (juce::jlimit (20.0f, (float) (sr * 0.45), cutoff));
+        const float cutoff = hp ? 20.0f * std::pow (18000.0f / 20.0f, a)
+                                : 20000.0f * std::pow (25.0f / 20000.0f, a);
+        for (auto* f : { &svf, &svf2 })
+            f->setCutoffFrequency (juce::jlimit (20.0f, (float) (sr * 0.45), cutoff));
         lastFilterKnob = fk;
     }
 
@@ -133,7 +138,7 @@ void ChannelStrip::processPreFader (float* l, float* r, int n, double deckBpm)
             y = x + em * (y - x);
 
             if (fm > 0.0f)
-                y = y + fm * (svf.processSample (c, y) - y);
+                y = y + fm * (svf2.processSample (c, svf.processSample (c, y)) - y);
 
             ch[c][i] = y;
         }

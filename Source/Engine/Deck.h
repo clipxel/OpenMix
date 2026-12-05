@@ -60,6 +60,17 @@ public:
         Sync matches the tempo but never moves it (stabs land exactly on the cue). */
     bool isCuePreviewing() const noexcept         { return previewing.load(); }
     bool isPitchGliding() const noexcept          { return pitchGlide.load() > 0.0; }
+    /** SYNC on and the DJ asked for a tempo (pitch reset): the synced pair glides there together.
+        0 = no request. Rate in BPM per second (0 = at once). Read and cleared by the engine. */
+    double getSyncTargetBpm() const noexcept      { return syncTargetBpm.load(); }
+    double getSyncTargetRate() const noexcept     { return syncTargetRate.load(); }
+    void   clearSyncTarget() noexcept             { syncTargetBpm = 0.0; }
+    /** Set by the engine each block: 0 not synced, 1 leads (its tempo rules), 2 follows alone (the other
+        deck's pitch moves it; its own fader waits), 3 follows a deck that is also in SYNC (linked: moving
+        either pitch moves both). */
+    enum SyncRole { syncNone = 0, syncLeads = 1, syncFollows = 2, syncLinked = 3 };
+    void   setSyncRole (int r) noexcept           { syncRole = r; }
+    int    getSyncRole() const noexcept           { return syncRole.load(); }
     void   setPitchRange (double fraction);
     double getPitchRange() const noexcept         { return pitchRange.load(); }
     double getEffectiveBpm() const noexcept;
@@ -280,6 +291,8 @@ private:
     std::atomic<bool>   playRequested { false };
     std::atomic<double> pendingSeek { -1.0 };
     std::atomic<double> pitch { 0.0 }, pitchRange { 0.08 };
+    std::atomic<double> syncTargetBpm { 0.0 }, syncTargetRate { 0.0 };
+    std::atomic<int> syncRole { 0 };
     std::atomic<double> pitchGlide { 0.0 };       // glide to 0 %: speed in pitch fraction per second
     juce::uint32 lastPitchResetMs = 0;
     std::atomic<double> bend { 0.0 };
