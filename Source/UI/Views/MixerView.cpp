@@ -235,6 +235,8 @@ MixerView::MixerView (AudioEngine& e) : engine (e)
 
 void MixerView::setVdjVisibility (bool vdj)
 {
+    // AUDIO shows the channels; with VIDEO on, the Video tab shows them too, around the master picture.
+    const bool stripsTab = vdjTab == 0 || (vdjTab == 1 && centreView != nullptr);
     if (! vdjInit)
     {
         vdjInit = true;
@@ -265,10 +267,10 @@ void MixerView::setVdjVisibility (bool vdj)
     for (auto& t : vdjTabs) t.setVisible (vdj);
     for (int s2 = 0; s2 < 2; ++s2)
     {
-        eqMenuBtn[(size_t) s2].setVisible (vdj && vdjTab == 0);
-        colorMenuBtn[(size_t) s2].setVisible (vdj && vdjTab == 0);
+        eqMenuBtn[(size_t) s2].setVisible (vdj && stripsTab);
+        colorMenuBtn[(size_t) s2].setVisible (vdj && stripsTab);
     }
-    videoTabBtn.setVisible (vdj && vdjTab == 1);
+    videoTabBtn.setVisible (vdj && vdjTab == 1 && centreView == nullptr);
     for (int t = 0; t < 4; ++t) vdjTabs[(size_t) t].setToggleState (t == vdjTab, juce::dontSendNotification);
 
     // The OpenMix mixer's own parts: hidden in VirtualDJ's (they live in its tabs).
@@ -284,7 +286,7 @@ void MixerView::setVdjVisibility (bool vdj)
     {
         const bool on = engine.isVisible (sp->index);
         for (auto* c : std::initializer_list<juce::Component*> { &sp->trim, &sp->hi, &sp->mid, &sp->low, &sp->color, &sp->cue, &sp->fader, &sp->meter })
-            c->setVisible (on && (! vdj || vdjTab == 0));
+            c->setVisible (on && (! vdj || stripsTab));
         sp->assign.setVisible (on && scratch);
     }
     if (! vdj)
@@ -372,18 +374,63 @@ void MixerView::layoutVirtualDj()
     // The crossfader in its box at the bottom.
     auto xfRow = r.removeFromBottom (34);
     r.removeFromBottom (8);
-    const int outerW = r.getWidth() * 27 / 100, innerW = r.getWidth() * 21 / 100;
+    // VIDEO: narrower EQ columns and smaller knobs, so the master picture in the centre gets the room.
+    const bool vid = centreView != nullptr && vdjTab == 1;
+    const int outerW = r.getWidth() * (vid ? 20 : 27) / 100, innerW = r.getWidth() * (vid ? 17 : 21) / 100;
     vdjCentre = r.withTrimmedLeft (outerW).withTrimmedRight (outerW);
     // As wide as the centre panel, under it.
     vdjXfBox = xfRow.withX (vdjCentre.getX()).withWidth (vdjCentre.getWidth());
     crossfader.setBounds (vdjXfBox.reduced (10, 5));
-    if (vdjTab == 0)
+    // VIDEO: the master picture (with AUDIO · LINK · VIDEO and SALIDA) across the top of the centre;
+    // the EQ columns keep their full height, gain and faders start under it.
+    int monitorH = 0;
+    if (centreView != nullptr)
+        centreView->setVisible (vdjTab == 1);        // the picture lives in the Video tab
+    if (vdjTab == 1 && vid)
+    {
+        // Compact (Mariano's sketch, 5/12/2026): a thin column per channel on the outside, top to bottom
+        // GAIN, HIGH, MID, LOW, FILTRO, then the volume fader with its meter on the outer side and the
+        // headphone cue; the master picture takes everything in between.
+        const int colW = juce::jlimit (42, 60, r.getWidth() * 6 / 100);
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& s2 = side (i);
+            auto col = i == 0 ? r.removeFromLeft (colW) : r.removeFromRight (colW);
+            (i == 0 ? r.removeFromLeft (6) : r.removeFromRight (6));
+            const int kh = juce::jlimit (20, 30, col.getWidth() - 8);
+            const int rowH = juce::jmin ((col.getHeight() * 55 / 100) / 5, kh + 16);
+            for (auto* k : { &s2.trim, &s2.hi, &s2.mid, &s2.low, &s2.color })
+            {
+                k->setLabelPosition (Knob::LabelPosition::below);
+                k->setBounds (col.removeFromTop (rowH).withSizeKeepingCentre (col.getWidth(), juce::jmin (rowH, kh + 12)));
+            }
+            auto arrowAt = [i] (const Knob& k) { return juce::Rectangle<int> (i == 0 ? k.getRight() - 9 : k.getX(), k.getY(), 9, 9); };
+            eqMenuBtn[(size_t) i].setBounds (arrowAt (s2.hi));
+            colorMenuBtn[(size_t) i].setBounds (arrowAt (s2.color));
+
+            col.removeFromTop (6);
+            auto cueRow = col.removeFromBottom (18);
+            s2.cue.setBounds (cueRow.withSizeKeepingCentre (juce::jmin (30, cueRow.getWidth()), 16));
+            col.removeFromBottom (4);
+            auto fz = col.withSizeKeepingCentre (juce::jmin (col.getWidth(), 22 + 9), col.getHeight());
+            auto meterCol = i == 0 ? fz.removeFromLeft (6) : fz.removeFromRight (6);    // meter on the outside
+            s2.meter.setBounds (meterCol.reduced (0, 2));
+            (i == 0 ? fz.removeFromLeft (3) : fz.removeFromRight (3));
+            s2.fader.setBounds (fz);
+        }
+        // The master picture fills the middle, down to the crossfader.
+        centreView->setBounds (r);
+        vdjCentre = r;
+        vdjXfBox = xfRow.withX (r.getX()).withWidth (r.getWidth());
+        crossfader.setBounds (vdjXfBox.reduced (10, 5));
+    }
+    else if (vdjTab == 0)
     {
         for (int i = 0; i < 2; ++i)
         {
             auto& s2 = side (i);
             auto outer = i == 0 ? r.removeFromLeft (outerW) : r.removeFromRight (outerW);
-            const int kh = juce::jlimit (30, 52, outer.getHeight() / 4);
+            const int kh = vid ? juce::jlimit (26, 38, outer.getHeight() / 5) : juce::jlimit (30, 52, outer.getHeight() / 4);
             const int rowH = outer.getHeight() / 4;
             for (auto* k : { &s2.hi, &s2.mid, &s2.low, &s2.color })
             {
@@ -397,6 +444,7 @@ void MixerView::layoutVirtualDj()
             colorMenuBtn[(size_t) i].setBounds (arrowAt (s2.color));
 
             auto inner = i == 0 ? r.removeFromLeft (innerW) : r.removeFromRight (innerW);
+            if (monitorH > 0) inner.removeFromTop (monitorH + 6);
             inner.reduce (2, 4);
             s2.trim.setLabelPosition (Knob::LabelPosition::below);
             s2.trim.setBounds (inner.removeFromTop (kh));
@@ -415,7 +463,7 @@ void MixerView::layoutVirtualDj()
     }
     else if (vdjTab == 1)
     {
-        videoTabBtn.setBounds (vdjCentre.withSizeKeepingCentre (juce::jmin (160, getWidth() - 20), 32).withY (r.getY() + 20));
+        videoTabBtn.setBounds (vdjCentre.withSizeKeepingCentre (juce::jmin (160, getWidth() - 20), 32).withY (r.getY() + monitorH + 20));
     }
     else if (vdjTab == 2)
     {
@@ -429,19 +477,37 @@ void MixerView::layoutVirtualDj()
     }
     else
     {
-        // MAESTRO: master level and its meter, the limiter, the headphones.
-        auto a = r.reduced (4, 4);
-        auto meterCol = a.removeFromRight (16);
-        masterMeter.setBounds (meterCol.reduced (2, 4));
-        a.removeFromRight (6);
-        const int kh = juce::jlimit (40, 60, a.getHeight() / 3);
-        auto top = a.removeFromTop (kh);
-        masterKnob.setBounds (top.removeFromLeft (top.getWidth() / 2));
-        limBtn.setBounds (top.withSizeKeepingCentre (juce::jmin (48, top.getWidth()), 20));
-        a.removeFromTop (10);
-        auto ph = a.removeFromTop (kh);
-        phones.setBounds (ph.removeFromLeft (ph.getWidth() / 2));
-        cueMix.setBounds (ph);
+        // MAESTRO: two framed groups, one under the other, and the master meter at full height on the right.
+        //   SALIDA       MASTER knob · LIM with how much it is reducing
+        //   AURICULARES  LEVEL · MIXING
+        auto a = r.reduced (6, 2);
+        auto meterCol = a.removeFromRight (18);
+        masterMeter.setBounds (meterCol.reduced (2, 0));
+        a.removeFromRight (8);
+        const int hdr = 16, gap = 10;
+        const int groupH = juce::jmin (130, (a.getHeight() - gap) / 2);
+        const int kh = juce::jlimit (36, 64, groupH - hdr - 12);
+        for (int k = 0; k < 2; ++k)
+        {
+            maestroBox[k] = a.removeFromTop (groupH);
+            a.removeFromTop (gap);
+            auto body = maestroBox[k].reduced (6, 4).withTrimmedTop (hdr);
+            auto left = body.removeFromLeft (body.getWidth() / 2);
+            if (k == 0)
+            {
+                masterKnob.setLabelPosition (Knob::LabelPosition::below);
+                masterKnob.setBounds (left.withSizeKeepingCentre (left.getWidth(), juce::jmin (left.getHeight(), kh)));
+                auto lim = body.withSizeKeepingCentre (juce::jmin (56, body.getWidth()), juce::jmin (body.getHeight(), 42));
+                limBtn.setBounds (lim.removeFromTop (22));
+                maestroGr = lim.withTrimmedTop (4);
+            }
+            else
+            {
+                for (auto* kn : { &phones, &cueMix }) kn->setLabelPosition (Knob::LabelPosition::below);
+                phones.setBounds (left.withSizeKeepingCentre (left.getWidth(), juce::jmin (left.getHeight(), kh)));
+                cueMix.setBounds (body.withSizeKeepingCentre (body.getWidth(), juce::jmin (body.getHeight(), kh)));
+            }
+        }
         grArea = {};
         clipLabelArea = {};
     }
@@ -655,7 +721,7 @@ void MixerView::refresh()
     }
     const float gr = engine.limiter().drainReductionDb();
     const float newGr = juce::jmax (gr, grDb - 0.4f);            // ~24 dB/s fall
-    if (std::abs (newGr - grDb) > 0.01f) { grDb = juce::jmax (0.0f, newGr); repaint (grArea); }
+    if (std::abs (newGr - grDb) > 0.01f) { grDb = juce::jmax (0.0f, newGr); repaint (grArea); if (vdjShown && vdjTab == 3) repaint (maestroGr); }
     // Squashing: LIM turns red and says so (lower GAIN or the faders), like a mixer's red master.
     if (const bool hot = engine.limiter().enabled.load() && grDb > 3.0f; hot != limHot)
     {
@@ -676,6 +742,9 @@ void MixerView::refresh()
 void MixerView::setCentreView (juce::Component* c)
 {
     if (c == centreView) return;
+    // VIDEO on: the mixer goes to its Video tab; off: back to AUDIO.
+    if (c != nullptr && centreView == nullptr) vdjTab = 1;
+    else if (c == nullptr && vdjTab == 1) vdjTab = 0;
     if (centreView != nullptr) removeChildComponent (centreView);
     centreView = c;
     if (centreView != nullptr) addAndMakeVisible (centreView);
@@ -686,7 +755,7 @@ void MixerView::setCentreView (juce::Component* c)
 void MixerView::resized()
 {
     const ControlLayout::Scope controlLayout (*this, "mixer");
-    if (vdjStyle && centreView == nullptr)
+    if (vdjStyle)
     {
         setVdjVisibility (true);
         updateVdjLabels();
@@ -694,6 +763,7 @@ void MixerView::resized()
         return;
     }
     if (vdjShown) setVdjVisibility (false);
+    if (centreView != nullptr) centreView->setVisible (true);
     auto r = getLocalBounds().reduced (Space::sm, Space::sm);
 
     // BEAT FX column on the right, full height (as on the mixer). A mixer panel too narrow for it
@@ -960,7 +1030,23 @@ void MixerView::paint (juce::Graphics& g)
             Text::caption (g, "CURVA DEL CROSSFADER", curve.getBounds().translated (0, -14).withHeight (12).toFloat(), colour (Col::textTertiary));
         }
         if (vdjTab == 3)
-            Text::caption (g, "MASTER · LIMITADOR · AURICULARES", vdjTabRow.translated (0, vdjTabRow.getHeight() + 2).toFloat(), colour (Col::textTertiary));
+        {
+            const char* titles[2] = { "SALIDA", "AURICULARES" };
+            for (int k = 0; k < 2; ++k)
+            {
+                if (maestroBox[k].isEmpty()) continue;
+                g.setColour (colour (Col::bgField).withAlpha (0.5f));
+                g.fillRoundedRectangle (maestroBox[k].toFloat(), 4.0f);
+                g.setColour (colour (Col::line));
+                g.drawRoundedRectangle (maestroBox[k].toFloat().reduced (0.5f), 4.0f, 1.0f);
+                Text::caption (g, titles[k], maestroBox[k].reduced (8, 3).withHeight (13).toFloat(), colour (Col::textTertiary));
+            }
+            // How much the limiter is taking off right now (red when it squashes).
+            const juce::String gr = ! engine.limiter().enabled.load() ? juce::String ("APAGADO")
+                                  : grDb < 0.1f ? juce::String ("0 dB") : "-" + juce::String (grDb, 1) + " dB";
+            Text::draw (g, gr, maestroGr.toFloat(), font (Type::caption, Weight::bold),
+                        grDb > 3.0f ? colour (Col::clip) : colour (Col::textSecondary), juce::Justification::centred);
+        }
         return;
     }
     auto r = getLocalBounds().reduced (Space::sm, Space::sm);

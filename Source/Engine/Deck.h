@@ -44,6 +44,10 @@ public:
     void seekInTime (double seconds);
     /** Playhead estimate extrapolated from the last audio block — use for drawing. */
     double getPosition() const noexcept;
+    /** For scrolling displays (message thread only): the position on a steady clock. Follows
+        getPosition() gently, so the audio callback's irregular timing does not make the waveform
+        tremble; jumps (seek, loop, cue) are followed at once. */
+    double getDisplayPosition() noexcept;
     double getLength() const noexcept             { return track ? track->lengthSeconds() : 0.0; }
 
     void   setPitch (double fraction);            // 0.05 == +5 %
@@ -246,8 +250,9 @@ private:
     LoadedTrackPtr track;
     double cuePoint = 0.0;
     std::array<double, 8> hotCues {};
-    std::atomic<bool> quantize { true };
-    std::atomic<double> quantizeBeats { 1.0 };
+    // QUANTIZE is one switch for the whole mixer (as on club mixers and rekordbox), not per deck.
+    static inline std::atomic<bool> quantize { true };
+    static inline std::atomic<double> quantizeBeats { 1.0 };
 
     /** Jumps are resolved on the audio thread from the exact playhead (sample accurate),
         so quantized jumps keep the beat phase exactly — never from a UI-estimated position. */
@@ -299,6 +304,8 @@ private:
     std::atomic<double> publishedPos { 0.0 };
     std::atomic<double> publishedRate { 0.0 };
     std::atomic<double> publishedAtMs { 0.0 };
+    std::atomic<juce::uint32> publishSeq { 0 };       // even = published fields consistent
+    double displayPos = -1.0, displayAtMs = 0.0;      // message thread only (getDisplayPosition)
 
     StemDataPtr stems;
     std::array<std::atomic<float>, 4> stemLevel { 1.0f, 1.0f, 1.0f, 1.0f };

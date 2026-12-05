@@ -81,7 +81,7 @@ public:
     {
         // Headless tools may run next to the open app; the app itself stays single-instance.
         const auto cl = getCommandLineParameters();
-        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--quality-test") || cl.contains ("--perf-test") || cl.contains ("--scan-computer") || cl.contains ("--gain-scan") || cl.contains ("--grid-scan") || cl.contains ("--grid-compare") || cl.contains ("--beatthis-check") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
+        return cl.contains ("--snapshot") || cl.contains ("--selftest") || cl.contains ("--inspect-usb") || cl.contains ("--audio-test") || cl.contains ("--analyzer-benchmark") || cl.contains ("--make-icons") || cl.contains ("--import-check") || cl.contains ("--simulate-controllers") || cl.contains ("--simulate-library") || cl.contains ("--build-library") || cl.contains ("--update-test") || cl.contains ("--update-install-test") || cl.contains ("--dump-mapping") || cl.contains ("--grid-debug") || cl.contains ("--probe-audio") || cl.contains ("--fx-audit") || cl.contains ("--intent-check") || cl.contains ("--stems-test") || cl.contains ("--quality-test") || cl.contains ("--perf-test") || cl.contains ("--scan-computer") || cl.contains ("--gain-scan") || cl.contains ("--chain-test") || cl.contains ("--grid-scan") || cl.contains ("--grid-compare") || cl.contains ("--beatthis-check") || cl.contains ("--resolve-link") || cl.contains ("--probe-folder") || cl.contains ("--drive-download");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -437,6 +437,14 @@ public:
             quit();
             return;
         }
+        if (commandLine.contains ("--chain-test"))
+        {
+            const auto args = getCommandLineParameterArray();
+            const int at = args.indexOf ("--chain-test");
+            setApplicationReturnValue (om::runChainTest (juce::File (args[at + 1].unquoted())));
+            quit();
+            return;
+        }
         if (commandLine.contains ("--gain-scan"))
         {
             const auto args = getCommandLineParameterArray();
@@ -618,6 +626,7 @@ private:
         }
         for (int i = 0; i < args.size(); ++i)                         // kind:id:x:y:w:h:hidden (fractions)
             if (args[i] == "--move-control") snapshotComponent->moveControlForSnapshot (args[i + 1].unquoted());
+        if (auto mt = arg ("--mixer-tab"); mt.isNotEmpty()) snapshotComponent->setMixerTabForSnapshot (mt.getIntValue());
         if (args.contains ("--edit-panels")) snapshotComponent->editPanelsForSnapshot();
         if (args.contains ("--edit-controls")) snapshotComponent->editControlsForSnapshot();
         const bool videoShot = args.contains ("--video");

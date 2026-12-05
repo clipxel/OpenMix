@@ -52,7 +52,7 @@ private:
     using LR = juce::dsp::LinkwitzRileyFilter<float>;
     LR lowSplit, highSplit, lowAllpass;
     juce::dsp::StateVariableTPTFilter<float> svf;
-    juce::SmoothedValue<float> gLow, gMid, gHigh, gTrim, filterMix;
+    juce::SmoothedValue<float> gLow, gMid, gHigh, gTrim, filterMix, eqMix;   // eqMix: 0 = EQ centred, the signal passes untouched
     float lastFilterKnob = 0.0f, lastParam = -1.0f;
     FxUnit colorFx;
     juce::dsp::StateVariableTPTFilter<float> bandSvf;

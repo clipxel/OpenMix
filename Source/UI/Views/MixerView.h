@@ -64,11 +64,15 @@ private:
     // ▾ by the filter: that channel's colour FX.
     bool vdjStyle = false, vdjShown = false, vdjInit = false;
     int vdjTab = 0;
+public:
+    void setVdjTabForSnapshot (int t) { vdjTab = juce::jlimit (0, 3, t); setVdjVisibility (true); resized(); repaint(); }
+private:
     std::array<Button, 4> vdjTabs { Button { "AUDIO", Icon::none, Button::Style::segment }, Button { "Video", Icon::none, Button::Style::segment },
                                     Button { "Scratch", Icon::none, Button::Style::segment }, Button { "MAESTRO", Icon::none, Button::Style::segment } };
     std::array<Button, 2> eqMenuBtn, colorMenuBtn;
     Button videoTabBtn { "ACTIVAR VIDEO" };
     juce::Rectangle<int> vdjCentre, vdjXfBox, vdjTabRow;
+    juce::Rectangle<int> maestroBox[2], maestroGr;   // MAESTRO tab: the two framed groups and the limiter reading
     juce::String vdjLabelKey;
     void layoutVirtualDj();
     void setVdjVisibility (bool vdj);

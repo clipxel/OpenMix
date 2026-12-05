@@ -1,15 +1,49 @@
 #include "Deck.h"
 #include <signalsmith-stretch.h>
 #include "SincResampler.h"
+#include "Wsola.h"
 
 namespace om
 {
+
+/** Key lock engine: time-domain (WSOLA) for tempo only, keeping the waveform and its peaks; the
+    phase vocoder (Signalsmith) when the key is shifted. The choice is made when it is primed. */
+struct KeyStretch
+{
+    signalsmith::stretch::SignalsmithStretch<float> ss;
+    Wsola ws;
+    float semis = 0.0f;
+    bool timeDomain = true;
+    static bool timeDomainAllowed()
+    {
+        static const bool on = juce::SystemStats::getEnvironmentVariable ("OPENMIX_KL_TD", "1") != "0";
+        return on;
+    }
+    bool wantsTimeDomain() const noexcept       { return semis == 0.0f && timeDomainAllowed(); }
+    void prepare (double sr, int maxIn)         { ss.presetDefault (2, (float) sr); ws.configure (sr, maxIn); }
+    void setTransposeSemitones (float s)         { semis = s; ss.setTransposeSemitones (s); }
+    void setTempo (double t) noexcept            { ws.setTempo (t); }
+    int seekLength() const                       { return juce::jmax (ss.seekLength(), ws.outputSeekLength (2.0)); }
+    int outputSeekLength (float t) const         { return wantsTimeDomain() ? ws.outputSeekLength (t) : ss.outputSeekLength (t); }
+    void outputSeek (float* const* in, int len)
+    {
+        timeDomain = wantsTimeDomain();
+        if (timeDomain) ws.outputSeek (in, len);
+        else            ss.outputSeek (in, len);
+    }
+    void process (float* const* in, int nIn, float* const* out, int nOut)
+    {
+        if (timeDomain) ws.process (in, nIn, out, nOut);
+        else            ss.process (in, nIn, out, nOut);
+    }
+    void reset()                                 { ss.reset(); ws.reset(); }
+};
 
 struct Deck::Stretch
 {
     // Two stretchers: on a jump the new one starts at the target while the old one
     // finishes its audio, and the two are crossfaded (no gap, no click).
-    std::array<signalsmith::stretch::SignalsmithStretch<float>, 2> dsp;
+    std::array<KeyStretch, 2> dsp;
     int cur = 0;
     std::vector<float> inL, inR, preL, preR, oldInL, oldInR, oldOutL, oldOutR;
     int maxIn = 0;
@@ -133,7 +167,7 @@ void Deck::cueDown()
     const auto here = getPosition();
     if (std::abs (here - cuePoint) > 0.02)
     {
-        cuePoint = here;            // exactly where the DJ left it (never pulled onto the grid)
+        cuePoint = snap (here);     // QUANTIZE on: onto the nearest beat (like a club player); off: exactly here
         requestSeek (cuePoint);
         notifyCues();
         return;
@@ -182,11 +216,18 @@ void Deck::seekInTime (double seconds)
 
 double Deck::getPosition() const noexcept
 {
-    auto p = publishedPos.load();
+    // The audio thread publishes position, rate and time together; read a consistent set.
+    double p = 0.0, at = 0.0, rate = 0.0;
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        const auto s0 = publishSeq.load (std::memory_order_acquire);
+        p = publishedPos.load(); rate = publishedRate.load(); at = publishedAtMs.load();
+        if ((s0 & 1u) == 0 && publishSeq.load (std::memory_order_acquire) == s0) break;
+    }
     if (playRequested.load() || scratching.load())
     {
-        const auto elapsed = juce::jlimit (0.0, 0.08, (juce::Time::getMillisecondCounterHiRes() - publishedAtMs.load()) * 0.001);
-        p += elapsed * publishedRate.load();
+        const auto elapsed = juce::jlimit (0.0, 0.08, (juce::Time::getMillisecondCounterHiRes() - at) * 0.001);
+        p += elapsed * rate;
     }
     // In a loop shorter than the smoothing (1/32 beat ≈ 15 ms) or than the delay to the speakers, the
     // estimate falls outside it: fold it back in, so the waveform stays on the loop.
@@ -199,10 +240,25 @@ double Deck::getPosition() const noexcept
     return juce::jlimit (0.0, getLength(), p);
 }
 
+double Deck::getDisplayPosition() noexcept
+{
+    const double raw = getPosition();
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const double dt = juce::jlimit (0.0, 0.1, (now - displayAtMs) * 0.001);
+    displayAtMs = now;
+    const bool moving = (playRequested.load() || scratching.load()) && ! scratching.load();
+    if (! moving || displayPos < 0.0) { displayPos = raw; return raw; }
+    const double predicted = displayPos + dt * publishedRate.load();
+    const double err = raw - predicted;
+    // A jump, a loop wrap or a scratch: follow at once. Otherwise pull gently towards the audio.
+    displayPos = std::abs (err) > 0.03 ? raw : predicted + 0.12 * err;
+    return juce::jlimit (0.0, getLength(), displayPos);
+}
+
 void Deck::setPitch (double fraction)
 {
     pitchGlide = 0.0;                             // a hand on the fader takes over
-    pitch = juce::jlimit (-0.99, 1.0, fraction);
+    pitch = juce::jlimit (-1.0, 1.0, fraction);   // −100 %: the deck stands still, like a turntable
 }
 
 void Deck::pitchResetPressed()
@@ -867,12 +923,12 @@ void Deck::prepare (double sr)
         v->assign ((size_t) st.maxIn, 0.0f);
     for (auto& dsp : st.dsp)
     {
-        dsp.presetDefault (2, (float) sr);
-        const auto preLen = (size_t) juce::jmax (dsp.seekLength(), dsp.outputSeekLength (2.0f)) + 8;
+        dsp.prepare (sr, st.maxIn);
+        const auto preLen = (size_t) juce::jmax (dsp.seekLength(), dsp.ss.outputSeekLength (2.0f), dsp.ws.outputSeekLength (2.0)) + 8;
         st.preL.assign (preLen, 0.0f);
         st.preR.assign (preLen, 0.0f);
         float* pre[2] = { st.preL.data(), st.preR.data() };
-        dsp.outputSeek (pre, dsp.outputSeekLength (1.0f));   // warms every internal buffer (no allocation later)
+        dsp.ss.outputSeek (pre, dsp.ss.outputSeekLength (1.0f));   // warms every internal buffer (no allocation later)
         dsp.reset();
     }
     stretchActive = false;
@@ -1159,8 +1215,11 @@ void Deck::render (float* left, float* right, int numSamples)
     // stretcher change tempo (and transpose by key shift). Not used for scratch,
     // reverse or brake, which are meant to sound like a turntable.
     const int shift = keyShift.load();
+    // Below a quarter of the speed (pitch fader near -100 %) key lock has nothing useful to keep:
+    // the deck slows down like a turntable and stops at 0, as without key lock.
+    const double lockTempo = (1.0 + pitch.load() + bend.load()) * (1.0 + phaseCorrection.load());
     const bool wantStretch = (keyLock.load() || shift != 0) && active && ! scr && ! rev && brakeFactor >= 1.0
-                             && numSamples * 2 + 4 < stretch->maxIn;
+                             && lockTempo >= 0.25 && numSamples * 2 + 4 < stretch->maxIn;
     if (! wantStretch && stretchActive)
     {
         // Realign to what was heard — unless a jump just put the playhead exactly where it must be
@@ -1174,7 +1233,7 @@ void Deck::render (float* left, float* right, int numSamples)
     if (wantStretch)
     {
         auto& st = *stretch;
-        const double tempo = juce::jmax (0.05, (1.0 + pitch.load() + bend.load()) * (1.0 + phaseCorrection.load()));
+        const double tempo = lockTempo;
         auto readSample = [&] (double p, float& outL, float& outR)
         {
             p = juce::jlimit (0.0, (double) n - 1.0, p);
@@ -1213,6 +1272,18 @@ void Deck::render (float* left, float* right, int numSamples)
             }
         }
 
+        // Key shifted on or off while playing: the other engine takes over, crossfaded.
+        if (stretchActive && ! needPrime)
+        {
+            auto& running = st.dsp[(size_t) st.cur];
+            running.setTransposeSemitones ((float) shift);
+            if (running.timeDomain != running.wantsTimeDomain())
+            {
+                stretchJumping (srcToOut);
+                needPrime = true;
+            }
+        }
+
         if (! stretchActive || needPrime)
         {
             // Start (or restart after a jump) producing output immediately at the heard position.
@@ -1223,6 +1294,7 @@ void Deck::render (float* left, float* right, int numSamples)
             }
             auto& dsp = st.dsp[(size_t) st.cur];
             dsp.setTransposeSemitones ((float) shift);
+            dsp.setTempo (tempo);
             const int seekLen = juce::jmin ((int) st.preL.size() - 8, dsp.outputSeekLength ((float) tempo));
             double p = pos;
             for (int k = 0; k < seekLen; ++k)
@@ -1239,6 +1311,7 @@ void Deck::render (float* left, float* right, int numSamples)
 
         auto& dsp = st.dsp[(size_t) st.cur];
         dsp.setTransposeSemitones ((float) shift);
+        dsp.setTempo (tempo);
 
         inCarry += numSamples * tempo;
         const int nIn = juce::jlimit (0, st.maxIn, (int) inCarry);
@@ -1255,6 +1328,7 @@ void Deck::render (float* left, float* right, int numSamples)
         {
             // The previous stretcher continues from where it was and fades out.
             auto& od = st.dsp[(size_t) (st.cur ^ 1)];
+            od.setTempo (tempo);
             for (int k = 0; k < nIn; ++k)
             {
                 readSample (stretchOldPos, st.oldInL[(size_t) k], st.oldInR[(size_t) k]);
@@ -1292,9 +1366,11 @@ void Deck::render (float* left, float* right, int numSamples)
 
         audible = ! hitEnd;
         renderedBpm = t.grid().isValid() ? t.grid().bpmAt (pos / t.sampleRate) * (1.0 + pitch.load()) : 0.0;
+        publishSeq.fetch_add (1, std::memory_order_acq_rel);
         publishedPos = juce::jlimit (0.0, (double) n - 1.0, heard) / t.sampleRate;
         publishedRate = hitEnd ? 0.0 : tempo;
         publishedAtMs = juce::Time::getMillisecondCounterHiRes();
+        publishSeq.fetch_add (1, std::memory_order_acq_rel);
         return;
     }
 
@@ -1366,9 +1442,11 @@ void Deck::render (float* left, float* right, int numSamples)
 
     audible = active && ! hitEnd;
     renderedBpm = t.grid().isValid() ? t.grid().bpmAt (pos / t.sampleRate) * (1.0 + pitch.load()) : 0.0;
+    publishSeq.fetch_add (1, std::memory_order_acq_rel);
     publishedPos = pos / t.sampleRate;
     publishedRate = active && ! hitEnd ? rate * outRate / t.sampleRate : 0.0;
     publishedAtMs = juce::Time::getMillisecondCounterHiRes();
+    publishSeq.fetch_add (1, std::memory_order_acq_rel);
 }
 
 } // namespace om

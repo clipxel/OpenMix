@@ -29,6 +29,8 @@ class StatusChip : public juce::Component, public juce::SettableTooltipClient
 public:
     explicit StatusChip (juce::String cap) : caption (std::move (cap)) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void set (const juce::String& text, juce::Colour, float meter = -1.0f);
+    /** Shows a small stereo level meter (0…1 each side) instead of caption and text. */
+    void setVu (float l, float r, bool clip);
     int idealWidth() const;
     std::function<void()> onClick;
     void paint (juce::Graphics&) override;
@@ -39,6 +41,8 @@ private:
     juce::String caption, text;
     juce::Colour col;
     float meter = -1.0f;
+    bool vu = false, vuClip = false;
+    float vuL = 0.0f, vuR = 0.0f;
 };
 
 /** REC: a red dot; while recording, a red capsule with the running time. */
@@ -47,6 +51,23 @@ class RecButton : public juce::Button
 public:
     RecButton() : juce::Button ("REC") {}
     void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
+/** QUANTIZE: one small "Q" for all decks. Lit: cues, loops and jumps land on the grid.
+    Right click: resolution (1, 1/2, 1/4, 1/8 beat). */
+class QuantizeButton : public juce::Button
+{
+public:
+    QuantizeButton() : juce::Button ("Q") {}
+    std::function<void()> onRightClick;
+    juce::String label { "Q" };
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) { if (onRightClick) onRightClick(); return; }
+        juce::Button::mouseUp (e);
+    }
+    void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Button::mouseDown (e); }
 };
 
 /** Application bar: brand, a status capsule (audio · controller · DSP), the clock, and on the right
@@ -73,13 +94,20 @@ public:
     void setFxModeVisible (bool visible)           { if (fxMode.isVisible() != visible) { fxMode.setVisible (visible); resized(); } }
     void setFxMode (int m)                         { fxMode.setSelected (m); }
 
+    /** Where the clock goes: x of its centre in this bar (the mixer's centre). Negative = bar centre. */
+    void setClockCentre (int x)                    { if (x != clockCentre) { clockCentre = x; resized(); repaint(); } }
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    int clockCentre = -1;
+    float vuL = 0.0f, vuR = 0.0f;
+    double vuClipUntil = 0.0;
     AudioEngine& engine;
     StatusChip audio { "AUDIO" }, controllers { "CONTROLADOR" }, cpu { "DSP" };
     RecButton rec;
+    QuantizeButton quantizeBtn;
     BarChip settings { {}, Icon::settings };
     BarChip viewBtn { "VISTA", Icon::layout, true };
     BarChip windowsBtn { "VENTANAS", Icon::windows, true };

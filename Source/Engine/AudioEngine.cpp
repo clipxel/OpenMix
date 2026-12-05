@@ -513,6 +513,7 @@ void AudioEngine::applySync()
                 // Each track's tempo where it is playing (grids with tempo changes follow the music).
                 const double oPos = o.audioPositionSeconds(), dPos = d.audioPositionSeconds();
                 double ratio = og.bpmAt (oPos) * (1.0 + o.getPitch()) / dg.bpmAt (dPos);
+                if (! (ratio > 0.01)) return;          // leader stopped with its pitch fader at −100 %
                 double beatScale = 1.0;
                 while (ratio > 1.5)  { ratio *= 0.5; beatScale *= 2.0; }
                 while (ratio < 0.75) { ratio *= 2.0; beatScale *= 0.5; }

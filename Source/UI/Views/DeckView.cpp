@@ -374,7 +374,7 @@ DeckView::DeckView (AudioEngine& e, int i)
 {
     const auto deckCol = Theme::get().deckColour (i);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &overview, &jog, &sync, &cue, &play, &quantize, &keyLock, &slip,
+    for (auto* c : std::initializer_list<juce::Component*> { &overview, &jog, &sync, &cue, &play, &keyLock, &slip,
                                                              &pitch, &pitchRange, &pitchZero, &bendDown, &bendUp, &loopHalf, &loopDouble,
                                                              &loopToggle, &loopIn, &loopOut, &jumpBack, &jumpFwd })
         addAndMakeVisible (c);
@@ -749,7 +749,11 @@ void DeckView::setVideoMode (bool on)
 {
     if (on == videoMode) return;
     videoMode = on;
+    shownLook = -1;                 // the video deck uses smaller texts: re-apply the look's own afterwards
     jog.setVideo (on ? videoMixer : nullptr);
+    // The pads become the video pads (two rows of four, as a clip deck); back to the previous page after.
+    if (on) { padBeforeVideo = padMode; setPadMode (PadMode::video); }
+    else if (padMode == PadMode::video) setPadMode (padBeforeVideo);
     resized();
     repaint();
 }
@@ -895,6 +899,8 @@ void DeckView::videoPad (int p, bool shift)
     const int layer = videoLayer();
     if (shift) { videoMixer->stopLayer (layer); return; }             // SHIFT: stop the layer
     if (videoMixer->clip (layer, p).empty()) { chooseClip (p); return; }
+    // The clip already playing: pressing it again turns it off; the next press starts it from the top.
+    if (videoMixer->playingPad (layer) == p) { videoMixer->stopLayer (layer); return; }
     videoMixer->trigger (layer, p);
 }
 
@@ -1202,8 +1208,10 @@ void DeckView::updatePads()
         auto& b = *pads[(size_t) p];
         const int level = padLed (p);
         const auto colour = padColour (p, level);
+        // VIDEO: a loaded clip that is off is dim; only the one playing lights up.
+        const bool dim = level == 1 || (padMode == PadMode::video && level == 2);
         b.setPadColour (level == 0 ? std::nullopt
-                                  : std::optional { level == 1 ? colour.withAlpha (0.4f) : colour });
+                                  : std::optional { dim ? colour.withAlpha (0.4f) : colour });
         b.setImage (padMode == PadMode::video && videoMixer != nullptr ? videoMixer->clip (videoLayer(), p).thumb : juce::Image());
         switch (padMode)
         {
@@ -1496,7 +1504,7 @@ void DeckView::resized()
     const int gap = Space::sm;
 
     // VirtualDJ view with the effects in the deck: its own arrangement (see layoutVirtualDj).
-    vdjLayout = viewLayout == ViewLayout::virtualDj && deckFxRows && r.getWidth() >= 440 && r.getHeight() >= 240;
+    vdjLayout = viewLayout == ViewLayout::virtualDj && deckFxRows && r.getWidth() >= 320 && r.getHeight() >= 240;
     // Traktor, rekordbox and Serato: each program's deck, when it fits.
     skin = Skin::none;
     if (! vdjLayout && r.getWidth() >= 360)
@@ -1540,7 +1548,7 @@ void DeckView::resized()
 
     for (auto& row : fxRows)
         for (auto* c : std::initializer_list<juce::Component*> { &row.type, &row.arrow, &row.level, &row.edit })
-            c->setVisible (vdjLayout);
+            c->setVisible (vdjLayout && ! videoMode);
     for (auto* c : std::initializer_list<juce::Component*> { &ejectBtn, &stopBtn, &userSlider, &pitchBack })
         c->setVisible (vdjLayout);
     pitchRange.setVisible (! vdjLayout);
@@ -1549,6 +1557,8 @@ void DeckView::resized()
     {
         // The body uses the full width (the tab is only beside the track strip).
         const auto full = getLocalBounds().reduced (Space::md, Space::sm);
+        if (videoMode)
+            return layoutVideoDeck (r.withX (full.getX()).withWidth (full.getWidth()));
         return layoutVirtualDj (r.withX (full.getX()).withWidth (full.getWidth()));
     }
     jumpBack.setVisible (true);
@@ -1652,18 +1662,15 @@ void DeckView::resized()
         col.removeFromBottom (gap);
         sync.setBounds (col.removeFromTop (Size::controlMd));
         col.removeFromTop (Space::xs);
-        auto row3 = [&col] (Button& a, Button& b, Button& c)
         {
+            // Key lock · SLIP (QUANTIZE is one switch for all decks, in the top bar).
             auto small = col.removeFromTop (Size::controlSm);
-            const int sw = (small.getWidth() - 2 * Space::xs) / 3;
-            a.setBounds (small.removeFromLeft (sw));
+            const int sw = (small.getWidth() - Space::xs) / 2;
+            keyLock.setBounds (small.removeFromLeft (sw));
             small.removeFromLeft (Space::xs);
-            b.setBounds (small.removeFromLeft (sw));
-            small.removeFromLeft (Space::xs);
-            c.setBounds (small);
+            slip.setBounds (small);
             col.removeFromTop (Space::xs);
-        };
-        row3 (quantize, keyLock, slip);
+        }
 
         // REV / BRAKE / CENSOR in the jog area's top-left corner (mirroring VINYL on the right),
         // wide enough for their full names.
@@ -1712,9 +1719,7 @@ void DeckView::resized()
         auto right = row;
         sync.setBounds (right.removeFromTop (right.getHeight() / 2 - 1));
         right.removeFromTop (2);
-        const int sw = (right.getWidth() - 2 * Space::xs) / 3;
-        quantize.setBounds (right.removeFromLeft (sw));
-        right.removeFromLeft (Space::xs);
+        const int sw = (right.getWidth() - Space::xs) / 2;
         keyLock.setBounds (right.removeFromLeft (sw));
         right.removeFromLeft (Space::xs);
         slip.setBounds (right);
@@ -1754,8 +1759,9 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
     auto innerSide = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromRight (w) : a.removeFromLeft (w); };
     r.removeFromTop (4);
 
-    // Platter and pitch: about 37 % of the deck.
-    auto platter = innerSide (r, juce::jlimit (200, 440, r.getWidth() * 37 / 100));
+    // Platter and pitch: about 37 % of the deck. VIDEO: the deck's picture takes the platter's place, bigger.
+    auto platter = innerSide (r, videoMode ? juce::jlimit (220, 680, r.getWidth() * 58 / 100)
+                                           : juce::jlimit (200, 440, r.getWidth() * 37 / 100));
     innerSide (r, gap);
 
     const int labelW = 13;
@@ -1777,18 +1783,32 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
         return rows;
     };
 
+    // VIDEO: the effects go to the 3 FX row under the decks; EXTRA and LOOP share the top half
+    // and the video pads get the whole bottom half.
+    juce::Rectangle<int> videoLoop;
     {
         auto fx = top;
-        sideLabels.push_back ({ outerSide (fx, labelW), "FX" });
-        outerSide (fx, xs);
-        auto extra = innerSide (fx, smallW + labelW + xs);
-        innerSide (fx, gap);
+        juce::Rectangle<int> extra;
+        if (videoMode)
+        {
+            extra = outerSide (fx, (fx.getWidth() - gap) / 2);
+            outerSide (fx, gap);
+            videoLoop = fx;
+            fx = {};
+        }
+        else
+        {
+            sideLabels.push_back ({ outerSide (fx, labelW), "FX" });
+            outerSide (fx, xs);
+            extra = innerSide (fx, smallW + labelW + xs);
+            innerSide (fx, gap);
+        }
         sideLabels.push_back ({ outerSide (extra, labelW), "EXTRA" });
         outerSide (extra, xs);
 
         // Each effect: its name (clic = on / off) with the arrow for the list, the slider, the gear.
         const auto lines = rowsIn (fx, 3);
-        for (int k = 0; k < (int) fxRows.size(); ++k)
+        for (int k = 0; k < (int) fxRows.size() && ! videoMode; ++k)
         {
             auto line = lines[(size_t) k];
             auto& row = fxRows[(size_t) k];
@@ -1802,7 +1822,7 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
             row.level.setBounds (line.withSizeKeepingCentre (line.getWidth(), rowH));
         }
 
-        // EXTRA: the key slider, then Q · key lock and STEMS · CENSOR.
+        // EXTRA: the key slider, then key lock and STEMS · CENSOR.
         const auto lines2 = rowsIn (extra, 3);
         userSlider.setBounds (lines2[0].reduced (lines2[0].getWidth() / 8, 0));
         const int bw = (extra.getWidth() - xs) / 2;
@@ -1813,7 +1833,8 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
             a.setVisible (true);
             b.setVisible (true);
         };
-        pair (lines2[1], quantize, keyLock);
+        keyLock.setBounds (lines2[1]);
+        keyLock.setVisible (true);
         pair (lines2[2], stemsBtn, censorBtn);
         reverseBtn.setVisible (false);
         brakeBtn.setVisible (false);
@@ -1823,14 +1844,25 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
         auto pads8 = bottom;
         sideLabels.push_back ({ outerSide (pads8, labelW), "PADS" });
         outerSide (pads8, xs);
-        auto loop = innerSide (pads8, smallW + labelW + xs);
-        innerSide (pads8, gap);
+        auto loop = videoMode ? videoLoop : innerSide (pads8, smallW + labelW + xs);
+        if (! videoMode) innerSide (pads8, gap);
         sideLabels.push_back ({ outerSide (loop, labelW), "LOOP" });
         outerSide (loop, xs);
 
         // The page drop-down over pads 1 and 2. (VirtualDJ's arrows beside it change the page's
         // parameter; OpenMix's pages have none, so the page is chosen from the list only.)
-        const auto lines = rowsIn (pads8, 3);
+        // VIDEO: the two rows of clips fill the half under the page (bigger, like a clip deck).
+        auto lines = rowsIn (pads8, 3);
+        if (videoMode)
+        {
+            auto a = pads8;
+            lines[0] = a.removeFromTop (rowH);
+            a.removeFromTop (xs);
+            const int ph = (a.getHeight() - xs) / 2;
+            lines[1] = a.removeFromTop (ph);
+            a.removeFromTop (xs);
+            lines[2] = a.withHeight (ph);
+        }
         const int pw = (pads8.getWidth() - 3 * xs) / 4;
         padPageBtn.tint = Theme::get().deckColour (deck.getIndex());
         padPageBtn.setBounds (lines[0].withWidth (juce::jmax (110, 2 * pw + xs)));
@@ -1850,11 +1882,12 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
         const auto ll = rowsIn (loop, 3);
         loopBarArea = ll[0];
         auto sizeRow = ll[1];
-        const int aw = rowH + 4;
+        // VIDEO: a narrower LOOP block, so the arrows shrink and the size keeps its room.
+        const int aw = videoMode ? juce::jmin (rowH, (sizeRow.getWidth() - 2) / 3) : rowH + 4;
         loopHalf.setBounds (sizeRow.removeFromLeft (aw));
         loopDouble.setBounds (sizeRow.removeFromRight (aw));
         loopToggle.setIcon (Icon::none);
-        loopToggle.setBounds (sizeRow.reduced (xs, 0));
+        loopToggle.setBounds (sizeRow.reduced (videoMode ? 1 : xs, 0));
         auto io = ll[2];
         const int iw = (io.getWidth() - xs) / 2;
         loopIn.setBounds (io.removeFromLeft (iw));
@@ -1867,7 +1900,13 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
     {
         auto p = platter;
         // Pitch next to the mixer, in its frame: "+0.0" on top, the fader, − and + under the frame.
-        auto pitchCol = innerSide (p, 40);
+        auto pitchCol = innerSide (p, videoMode ? 52 : 40);
+        if (videoMode)
+        {
+            // VIDEO: SYNC under the pitch and its − +, CUE · PLAY under the picture.
+            sync.setBounds (pitchCol.removeFromBottom (rowH + 4));
+            pitchCol.removeFromBottom (xs);
+        }
         auto bendRow = pitchCol.removeFromBottom (rowH);
         bendDown.setBounds (bendRow.removeFromLeft (bendRow.getWidth() / 2 - 2));
         bendUp.setBounds (bendRow.withTrimmedLeft (4));
@@ -1886,16 +1925,27 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
 
         // CUE · PLAY · SYNC under the platter, compact; the deck's options (gear) beside them.
         auto transport = p.removeFromBottom (rowH + 4);
-        p.removeFromBottom (gap);
+        p.removeFromBottom (videoMode ? xs : gap);
         auto gear = outerSide (transport, 16);
         gridBtn.setBounds (gear.withSizeKeepingCentre (16, 16));
-        const int tw = juce::jmin (64, (transport.getWidth() - 2 * xs) / 3);
-        auto t = transport.withSizeKeepingCentre (3 * tw + 2 * xs, transport.getHeight());
-        cue.setBounds (t.removeFromLeft (tw));
-        t.removeFromLeft (xs);
-        play.setBounds (t.removeFromLeft (tw));
-        t.removeFromLeft (xs);
-        sync.setBounds (t);
+        if (videoMode)
+        {
+            const int tw = juce::jmin (90, (transport.getWidth() - xs) / 2);
+            auto t = transport.withSizeKeepingCentre (2 * tw + xs, transport.getHeight());
+            cue.setBounds (t.removeFromLeft (tw));
+            t.removeFromLeft (xs);
+            play.setBounds (t);
+        }
+        else
+        {
+            const int tw = juce::jmin (64, (transport.getWidth() - 2 * xs) / 3);
+            auto t = transport.withSizeKeepingCentre (3 * tw + 2 * xs, transport.getHeight());
+            cue.setBounds (t.removeFromLeft (tw));
+            t.removeFromLeft (xs);
+            play.setBounds (t.removeFromLeft (tw));
+            t.removeFromLeft (xs);
+            sync.setBounds (t);
+        }
 
         // Around the platter: eject top left, stop bottom left, VINYL and SLIP top right (both decks).
         const int cw = 40, ch = 15, bs = 20;
@@ -1907,13 +1957,150 @@ void DeckView::layoutVirtualDj (juce::Rectangle<int> r)
         slip.setButtonText ("SLIP");
 
         if (videoMode)
-            jog.setBounds (p.withTrimmedTop (2 * ch + 2 * xs));
+        {
+            // The deck's picture as large as fits (16:9, plus its progress bar), under VINYL and SLIP.
+            auto v = p.withTrimmedTop (2 * ch + 2 * xs);
+            const int w = juce::jmin (v.getWidth(), (v.getHeight() - 8) * 16 / 9);
+            jog.setBounds (v.withSizeKeepingCentre (w, juce::jmin (v.getHeight(), w * 9 / 16 + 8)).withY (v.getBottom() - juce::jmin (v.getHeight(), w * 9 / 16 + 8)));
+        }
         else
         {
             const int d = juce::jmin (p.getWidth() - 2 * (bs + 4), p.getHeight());
             jog.setBounds (juce::Rectangle<int> (d, d).withCentre (p.getCentre()));
         }
     }
+}
+
+void DeckView::layoutVideoDeck (juce::Rectangle<int> r)
+{
+    // VIDEO (OpenMix view). The deck's picture comes first: as wide as the deck allows.
+    // Next to the mixer, one column: the pitch beside the picture and, under it, CUE over PLAY (the big ones).
+    // Under the picture, from the outside in: the video pads (2 × 4) and the small buttons
+    // (SYNC · key lock / SLIP · VINYL · STEMS / ‹ loop › / IN · OUT).
+    const bool left = index % 2 == 0;
+    const int gap = 6, xs = 3;
+    juce::ignoreUnused (left);
+    auto innerSide = [left] (juce::Rectangle<int>& a, int w) { return left ? a.removeFromRight (w) : a.removeFromLeft (w); };
+    r.removeFromTop (2);
+    for (auto* c : std::initializer_list<juce::Component*> { &userSlider, &censorBtn, &ejectBtn, &stopBtn, &jumpBack, &jumpFwd,
+                                                             &padPrev, &padNext, &reverseBtn, &brakeBtn, &pitchBack })
+        c->setVisible (false);
+    for (auto* c : std::initializer_list<juce::Component*> { &keyLock, &slip, &vinylBtn, &stemsBtn, &padPageBtn, &cue, &play, &sync })
+        c->setVisible (true);
+    for (auto* b : { &sync, &keyLock, &slip, &vinylBtn, &stemsBtn, &loopIn, &loopOut, &loopToggle })
+        b->setTextType (Type::micro, Weight::bold);
+    vinylBtn.setIcon (Icon::none);
+    cue.setTextType (Type::label, Weight::bold);
+
+    // The column next to the mixer, and the picture beside it.
+    auto column = innerSide (r, juce::jlimit (54, 76, r.getWidth() / 8));
+    innerSide (r, gap);
+    const int minControls = juce::jmax (92, r.getHeight() * 28 / 100);   // pads and buttons keep a share on big screens
+    const int pw = juce::jmin (r.getWidth(), (r.getHeight() - minControls - gap - 6) * 16 / 9);
+    const int ph = pw * 9 / 16 + 6;                              // + its progress bar
+    auto picture = r.removeFromTop (ph);
+    jog.setBounds (picture.withSizeKeepingCentre (pw, ph));
+    r.removeFromTop (gap);
+    auto controls = r;
+
+    // Pitch over the picture's height; CUE and PLAY under it, as tall as the controls.
+    {
+        auto pitchCol = column.removeFromTop (ph);
+        column.removeFromTop (gap);
+        auto bendRow = pitchCol.removeFromBottom (18);
+        bendDown.setBounds (bendRow.removeFromLeft (bendRow.getWidth() / 2 - 2));
+        bendUp.setBounds (bendRow.withTrimmedLeft (4));
+        pitchCol.removeFromBottom (xs);
+        pitchFrame = pitchCol;
+        auto pf = pitchCol.reduced (3);
+        pitchValueArea = pf.removeFromTop (18);
+        pf.removeFromTop (xs);
+        pitch.setBounds (pf.withSizeKeepingCentre (juce::jmin (pf.getWidth(), 26), pf.getHeight()).reduced (0, 2));
+        pitchZero.setBounds ({});
+        column.removeFromTop (16 + xs);                          // level with the pads (under the page selector)
+        const int th = (column.getHeight() - xs) / 2;
+        cue.setBounds (column.removeFromTop (th));
+        column.removeFromTop (xs);
+        play.setBounds (column);
+    }
+
+    {
+        auto c = controls;
+        // The small buttons, locked to the pads (from the top of the first row to the bottom of the second):
+        // one column, one above the other; on short decks two columns of four lines so they stay readable.
+        const int padsH = c.getHeight() - 16 - xs;
+        const bool twoCols = (padsH - 6 * 2) / 7 < 13;
+        auto small = innerSide (c, twoCols ? juce::jlimit (84, 120, c.getWidth() * 24 / 100)
+                                           : juce::jlimit (56, 78, c.getWidth() * 15 / 100));
+        innerSide (c, gap);
+        auto pads8 = c;
+        small.removeFromTop (16 + xs);
+        slip.setButtonText ("SLIP");
+        const int sg = 2;
+        auto loopLine = [&] (juce::Rectangle<int> l3)
+        {
+            gridBtn.setBounds ({});
+            const int aw = juce::jmin (juce::jmax (12, l3.getHeight()), l3.getWidth() / 4);
+            loopHalf.setBounds (l3.removeFromLeft (aw));
+            loopDouble.setBounds (l3.removeFromRight (aw));
+            loopToggle.setIcon (Icon::none);
+            loopToggle.setBounds (l3.reduced (1, 0));
+        };
+        auto pair = [sg] (juce::Rectangle<int> l, juce::Component& a, juce::Component& b)
+        {
+            a.setBounds (l.removeFromLeft ((l.getWidth() - sg) / 2));
+            l.removeFromLeft (sg);
+            b.setBounds (l);
+        };
+        const int nRows = twoCols ? 4 : 7;
+        const int lineH = juce::jmax (8, (small.getHeight() - (nRows - 1) * sg) / nRows);
+        auto rowsArea = small;
+        auto take = [&] (bool last = false)
+        {
+            auto l = last ? rowsArea : rowsArea.removeFromTop (lineH);
+            rowsArea.removeFromTop (sg);
+            return l;
+        };
+        if (twoCols)
+        {
+            pair (take(), sync, keyLock);
+            pair (take(), slip, vinylBtn);
+            {
+                auto l = take();
+                stemsBtn.setBounds (l.removeFromLeft ((l.getWidth() - sg) / 2));
+                l.removeFromLeft (sg);
+                loopLine (l);
+            }
+            pair (take (true), loopIn, loopOut);
+        }
+        else
+        {
+            for (auto* b : std::initializer_list<juce::Component*> { &sync, &keyLock, &slip, &vinylBtn, &stemsBtn })
+                b->setBounds (take());
+            loopLine (take());
+            pair (take (true), loopIn, loopOut);
+        }
+
+        // Video pads: the page on top, then two rows of four, as big as the room allows.
+        padPageBtn.tint = Theme::get().deckColour (deck.getIndex());
+        auto pageRow = pads8.removeFromTop (16);
+        padPageBtn.setBounds (pageRow.withWidth (juce::jmin (pageRow.getWidth(), 120)));
+        pads8.removeFromTop (xs);
+        const int rh = (pads8.getHeight() - xs) / 2;
+        const int cw = (pads8.getWidth() - 3 * xs) / 4;
+        for (int rr = 0; rr < 2; ++rr)
+        {
+            auto line = rr == 1 ? pads8 : pads8.removeFromTop (rh);
+            pads8.removeFromTop (xs);
+            for (int k = 0; k < 4; ++k)
+            {
+                pads[(size_t) (rr * 4 + k)]->setBounds (k == 3 ? line : line.removeFromLeft (cw));
+                line.removeFromLeft (xs);
+            }
+        }
+    }
+    loopBarArea = {};
+    vdjSplitY = -1;
 }
 
 void DeckView::layoutLoopAndPads (juce::Rectangle<int> loopRow, int padRowH)
@@ -2101,13 +2288,15 @@ void DeckView::paint (juce::Graphics& g)
         {
             int x0 = getWidth(), x1 = 0;
             for (const auto& l : sideLabels) { x0 = juce::jmin (x0, l.first.getX()); x1 = juce::jmax (x1, l.first.getRight()); }
-            for (auto* c : std::initializer_list<juce::Component*> { &fxRows[0].edit, &keyLock, &censorBtn, &quantize, &stemsBtn, &fxRows[0].type })
-            { x0 = juce::jmin (x0, c->getX()); x1 = juce::jmax (x1, c->getRight()); }
+            for (auto* c : std::initializer_list<juce::Component*> { &fxRows[0].edit, &keyLock, &censorBtn, &stemsBtn, &fxRows[0].type, &loopIn, &loopOut })
+                if (c->isVisible()) { x0 = juce::jmin (x0, c->getX()); x1 = juce::jmax (x1, c->getRight()); }
             g.setColour (colour (Col::line));
             g.fillRect (x0, vdjSplitY, x1 - x0, 1);
             // And the line between the blocks and the platter.
             const int xv = index % 2 == 0 ? x1 + Space::sm / 2 : x0 - Space::sm / 2 - 1;
-            g.fillRect (xv, sideLabels[0].first.getY(), 1, sideLabels[2].first.getBottom() - sideLabels[0].first.getY());
+            int y0 = getHeight(), y1 = 0;
+            for (const auto& l : sideLabels) { y0 = juce::jmin (y0, l.first.getY()); y1 = juce::jmax (y1, l.first.getBottom()); }
+            g.fillRect (xv, y0, 1, y1 - y0);
         }
         // LOOP indicator: a dot and a bar, lit while a loop plays (the bar fills through the loop).
         if (! loopBarArea.isEmpty())
@@ -2166,12 +2355,12 @@ void DeckView::paintOverChildren (juce::Graphics& g)
         Text::draw (g, message, inner, font (Type::label, Weight::medium), colour (Col::textPrimary));
     }
 
-    if (dragOver)
+    if (! dragArea.isEmpty())
     {
-        g.setColour (Theme::get().deckColour (index).withAlpha (0.12f));
-        g.fillRect (getLocalBounds());
+        g.setColour (Theme::get().deckColour (index).withAlpha (0.18f));
+        g.fillRect (dragArea);
         g.setColour (Theme::get().deckColour (index));
-        g.drawRect (getLocalBounds(), 2);
+        g.drawRect (dragArea, 2);
     }
 }
 
@@ -2184,10 +2373,40 @@ bool DeckView::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
+int DeckView::padAt (juce::Point<int> at) const
+{
+    for (int p = 0; p < 8; ++p)
+        if (pads[(size_t) p]->isVisible() && pads[(size_t) p]->getBounds().contains (at)) return p;
+    return -1;
+}
+
+juce::Rectangle<int> DeckView::dropArea (juce::Point<int> at, bool clips) const
+{
+    // A video or picture over a video pad lands on that pad; anything else loads the deck
+    // (with VIDEO on, shown on the deck's picture).
+    if (clips && padMode == PadMode::video && videoMixer != nullptr)
+        if (const int p = padAt (at); p >= 0) return pads[(size_t) p]->getBounds();
+    if (videoMode && jog.isVisible()) return jog.getBounds();
+    return getLocalBounds();
+}
+
+void DeckView::fileDragMove (const juce::StringArray& files, int x, int y)
+{
+    bool clips = false, audio = false;
+    for (auto& f : files)
+    {
+        clips = clips || VideoMixer::isClipFile (juce::File (f));
+        audio = audio || Library::isAudioFile (juce::File (f));
+    }
+    auto a = dropArea ({ x, y }, clips);
+    if (padAt ({ x, y }) < 0 || ! clips || padMode != PadMode::video)
+        if (! audio) a = {};                                          // a picture can only go to a pad
+    setDragArea (a);
+}
+
 void DeckView::filesDropped (const juce::StringArray& files, int x, int y)
 {
-    dragOver = false;
-    repaint();
+    setDragArea ({});
     // VIDEO page: dropped onto a pad, the clips go to that pad and the following ones.
     if (padMode == PadMode::video && videoMixer != nullptr)
         for (int p = 0; p < 8; ++p)
@@ -2212,8 +2431,7 @@ bool DeckView::isInterestedInDragSource (const SourceDetails& d)
 
 void DeckView::itemDropped (const SourceDetails& d)
 {
-    dragOver = false;
-    repaint();
+    setDragArea ({});
     if (onLoadRequest)
         onLoadRequest (juce::File (d.description.toString().fromFirstOccurrenceOf ("track:", false, false)));
 }
@@ -2224,7 +2442,7 @@ void DeckView::itemDropped (const SourceDetails& d)
 
 void DeckView::showOnly (std::initializer_list<juce::Component*> list, bool withPads)
 {
-    std::vector<juce::Component*> all { &overview, &jog, &sync, &cue, &play, &quantize, &keyLock, &slip, &pitch, &pitchRange, &pitchZero,
+    std::vector<juce::Component*> all { &overview, &jog, &sync, &cue, &play, &keyLock, &slip, &pitch, &pitchRange, &pitchZero,
                                         &bendDown, &bendUp, &loopHalf, &loopDouble, &loopToggle, &loopIn, &loopOut, &jumpBack, &jumpFwd,
                                         &reverseBtn, &brakeBtn, &censorBtn, &gridBtn, &vinylBtn, &stemsBtn, &padPageBtn, &padPrev, &padNext,
                                         &deckPick[0], &deckPick[1], &ejectBtn, &stopBtn, &userSlider, &pitchBack, &masterBtn, &cupBtn,
@@ -2303,7 +2521,7 @@ void DeckView::applyLook (int look)
     // Back to OpenMix's or VirtualDJ's deck after a program's: everything they show by default.
     if (look <= 1 && before >= 2)
     {
-        showOnly ({ &overview, &sync, &cue, &play, &quantize, &keyLock, &slip, &pitch, &pitchRange, &pitchZero, &bendDown, &bendUp,
+        showOnly ({ &overview, &sync, &cue, &play, &keyLock, &slip, &pitch, &pitchRange, &pitchZero, &bendDown, &bendUp,
                     &loopHalf, &loopDouble, &loopToggle, &loopIn, &loopOut, &jumpBack, &jumpFwd, &reverseBtn, &brakeBtn, &censorBtn,
                     &gridBtn, &vinylBtn, &stemsBtn, &padPageBtn, &padPrev, &padNext, &deckPick[0], &deckPick[1] }, true);
         jog.setVisible (showJog);
@@ -2460,8 +2678,6 @@ void DeckView::layoutRekordbox (juce::Rectangle<int> r)
     jog.setBounds (jogArea.withSizeKeepingCentre (jd, jd));
     const int sh = 20;
     slip.setBounds (sq.removeFromTop (sh));
-    sq.removeFromTop (6);
-    quantize.setBounds (sq.removeFromTop (sh));
     keyLock.setBounds (sq.removeFromBottom (sh));
     inner (body, 10);
 
@@ -2499,7 +2715,7 @@ void DeckView::layoutRekordbox (juce::Rectangle<int> r)
         pads[(size_t) p]->setBounds (body.getX() + (p / 4) * (pw + 3), body.getY() + (p % 4) * (ph + 3), pw, ph);
     loopToggle.setIcon (Icon::none);
 
-    showOnly ({ &sync, &masterBtn, &keySyncBtn, &keyDown, &keyUp, &overview, &pitch, &play, &cue, &jog, &slip, &quantize, &keyLock,
+    showOnly ({ &sync, &masterBtn, &keySyncBtn, &keyDown, &keyUp, &overview, &pitch, &play, &cue, &jog, &slip, &keyLock,
                 rbManual ? (juce::Component*) &loopIn : (juce::Component*) &loopToggle, rbManual ? (juce::Component*) &loopOut : (juce::Component*) &loopToggle,
                 &loopHalf, &loopDouble, &auBtn, &maBtn, &padPageBtn }, true);
     localWaveform.setVisible (false);

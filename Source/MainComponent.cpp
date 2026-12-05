@@ -78,6 +78,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
 
     for (size_t v = 0; v < presetDocks.size(); ++v)
         presetDocks[v] = om::DockLayout::preset ((om::ViewLayout) v);
+    videoDock = om::DockLayout::videoPreset();
 
     for (auto* c : std::initializer_list<juce::Component*> { &topBar, &waveforms, &fxPanel, &deckA, &mixer, &deckB, &deckC, &deckD, &libraryView })
         addAndMakeVisible (c);
@@ -130,6 +131,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         current.layout = layout;
         for (size_t v = 0; v < presetDocks.size(); ++v)
             presetDocks[v] = om::DockLayout::preset ((om::ViewLayout) v);
+        videoDock = om::DockLayout::videoPreset();
         if (activeCustom >= 0)
             for (auto* n : { &customDocks[(size_t) activeCustom].tree })
             {
@@ -568,7 +570,7 @@ void MainComponent::showViewMenu (juce::Component& button)
                           c.tree = om::DockLayout::preset (c.base);
                       }
                       else
-                          self->activeDock() = om::DockLayout::preset (self->current.layout);
+                          self->activeDock() = self->usesVideoDock() ? om::DockLayout::videoPreset() : om::DockLayout::preset (self->current.layout);
                       self->resized();
                       self->saveSettings();
                   });
@@ -1038,12 +1040,13 @@ void MainComponent::loadSettings()
     libraryView.setSidebarWidth (settings->getIntValue ("librarySidebar", om::Size::sidebarWidth));
     libraryView.setTextSize (settings->getIntValue ("libraryText", 0));
     engine.crossfaderCurve = settings->getIntValue ("xfCurve", 0);
+    // QUANTIZE: one switch for all decks (older settings had one per deck: deck 1's wins).
+    engine.deck (0).setQuantize (settings->getBoolValue ("quantize", settings->getBoolValue ("quantize1", true)));
+    engine.deck (0).setQuantizeBeats (settings->getDoubleValue ("quantizeBeats", settings->getDoubleValue ("quantizeBeats1", 1.0)));
     for (int d = 0; d < AudioEngine::numDecks; ++d)
     {
         engine.deck (d).setVinylMode (settings->getBoolValue ("vinylMode", true));   // every deck starts as Settings says (on), like Serato
-        engine.deck (d).setQuantize (settings->getBoolValue ("quantize" + juce::String (d + 1), true));
         engine.deck (d).setKeyLock (settings->getBoolValue ("keyLock" + juce::String (d + 1), true));
-        engine.deck (d).setQuantizeBeats (settings->getDoubleValue ("quantizeBeats" + juce::String (d + 1), 1.0));
         engine.channel (d).colorType = juce::jlimit (0, (int) ChannelStrip::Color::numColors - 1, settings->getIntValue ("colorFx" + juce::String (d + 1), 0));
     }
     {
@@ -1126,11 +1129,11 @@ void MainComponent::saveSettings()
     settings->setValue ("librarySidebar", libraryView.getSidebarWidth());
     settings->setValue ("libraryText", libraryView.getTextSize());
     settings->setValue ("xfCurve", engine.crossfaderCurve.load());
+    settings->setValue ("quantize", engine.deck (0).isQuantizeOn());              // one switch for all decks
+    settings->setValue ("quantizeBeats", engine.deck (0).getQuantizeBeats());
     for (int d = 0; d < AudioEngine::numDecks; ++d)
     {
-        settings->setValue ("quantize" + juce::String (d + 1), engine.deck (d).isQuantizeOn());
         settings->setValue ("keyLock" + juce::String (d + 1), engine.deck (d).isKeyLock());
-        settings->setValue ("quantizeBeats" + juce::String (d + 1), engine.deck (d).getQuantizeBeats());
         settings->setValue ("colorFx" + juce::String (d + 1), engine.channel (d).colorType.load());
     }
     settings->setValue ("colorFxSelected", engine.channel (0).colorOn.load() ? engine.channel (0).colorType.load() : -1);
@@ -1210,6 +1213,7 @@ juce::var MainComponent::docksToVar() const
     o->setProperty ("presets", presets);
     o->setProperty ("customs", customs);
     o->setProperty ("active", activeCustom);
+    o->setProperty ("video", videoDock.toVar());
     return juce::var (o.release());
 }
 
@@ -1228,6 +1232,8 @@ void MainComponent::docksFromVar (const juce::var& v)
             auto n = om::DockNode::fromVar ((*presets)[i]);
             if (complete (n)) presetDocks[(size_t) i] = n;
         }
+    if (v["video"].isObject())
+        if (auto n = om::DockNode::fromVar (v["video"]); complete (n)) videoDock = n;
     customDocks.clear();
     if (auto* customs = v["customs"].getArray())
         for (const auto& c : *customs)
@@ -1855,8 +1861,11 @@ om::DockLayout::Host MainComponent::dockHost()
     const bool clubEffects = nativeView && fxMode == 0;
     const int width = getWidth();
     // VirtualDJ: the effects are inside each deck (FX rows) when the decks are wide enough for them.
-    const bool deckFxRow = showDeckFx && (! nativeView || fxMode == 1) && ! (view == ViewLayout::virtualDj && width >= vdjDeckFxWidth);
-    const int videoW = showVideo && showMixer ? juce::jlimit (0, 300, (width - 1100) / 2 + 150) : 0;
+    const bool deckFxRow = showDeckFx && (! nativeView || fxMode == 1) && ! (view == ViewLayout::virtualDj && width >= vdjDeckFxWidth && ! showVideo);
+    // The OpenMix view's mixer keeps the master picture in its centre column: it needs less extra width,
+    // so the decks keep room for their own (bigger) pictures.
+    const int videoW = showVideo && showMixer ? (view == ViewLayout::virtualDj ? juce::jlimit (0, 340, width * 42 / 100 - 420)
+                                                                                : juce::jlimit (0, 300, (width - 1100) / 2 + 150)) : 0;
 
     om::DockLayout::Host h;
     h.visible = [=] (om::PanelId p)
@@ -1880,7 +1889,12 @@ om::DockLayout::Host MainComponent::dockHost()
         {
             case om::PanelId::waveforms: return { 200, 2 * 34 + 1 + WaveformStrip::phaseBarHeight };
             case om::PanelId::deckLeft:
-            case om::PanelId::deckRight: return { 300, view == ViewLayout::traktor ? 330 : view == ViewLayout::virtualDj && width >= vdjDeckFxWidth ? 250 : 400 };   // room for the platter
+            case om::PanelId::deckRight:
+                // VIDEO in the OpenMix view: the deck's picture and pads come before the library on short screens
+                // (the library keeps its minimum).
+                if (view == ViewLayout::virtualDj && showVideo)
+                    return { 300, juce::jlimit (250, 420, getHeight() - Size::topBar - 84 - 60 - 150 - 24) };
+                return { 300, view == ViewLayout::traktor ? 330 : view == ViewLayout::virtualDj && width >= vdjDeckFxWidth ? 250 : 400 };   // room for the platter
             case om::PanelId::mixer:     return { (clubEffects ? 330 : 260) + videoW, 330 };
             case om::PanelId::deckFx:    return { 560, compact ? 56 : 60 };       // one effect per deck still readable
             case om::PanelId::library:   return { 320, compact ? 110 : 140 };
@@ -1975,6 +1989,9 @@ void MainComponent::resized()
         }
     }
 
+    // The clock in the top bar sits over the mixer's centre.
+    topBar.setClockCentre (mixer.isVisible() ? mixer.getBounds().getCentreX() - topBar.getX() : -1);
+
     // Waveforms: two lanes share the panel's height.
     if (waveforms.isVisible())
         waveforms.setLaneHeight (juce::jmax (20, (waveforms.getHeight() - 1 - WaveformStrip::phaseBarHeight) / 2));
@@ -1983,7 +2000,8 @@ void MainComponent::resized()
     if (fxPanel.isVisible())
     {
         const int span = sideView (0).getWidth() + mixer.getWidth() + sideView (1).getWidth() + 2 * om::DockLayout::gutter;
-        fxPanel.setPresentation (view, mixer.isVisible() && std::abs (fxPanel.getWidth() - span) < 4 ? mixer.getWidth() + 2 * om::DockLayout::gutter : 0);
+        // VIDEO in the OpenMix view: the effects left the decks, so the row shows all three per deck (3 FX).
+        fxPanel.setPresentation (showVideo && view == ViewLayout::virtualDj ? ViewLayout::openMix : view, mixer.isVisible() && std::abs (fxPanel.getWidth() - span) < 4 ? mixer.getWidth() + 2 * om::DockLayout::gutter : 0);
     }
 
     // Handles between panels: one divider each, all alike.
@@ -2027,7 +2045,7 @@ void MainComponent::configureDeck (om::DeckView& d)
                        || (view == ViewLayout::serato && w >= (showVideo ? 340 : 440))
                        || ((view == ViewLayout::virtualDj || view == ViewLayout::rekordbox) && w >= 370);
     // VirtualDJ: the three effects inside the deck when the effects row is not shown.
-    const bool deckFx = view == ViewLayout::virtualDj && ! fxPanel.isVisible() && w >= 440;
+    const bool deckFx = view == ViewLayout::virtualDj && (showVideo || ! fxPanel.isVisible()) && w >= (showVideo ? 330 : 440);
     d.setDense (h < 360);
     d.setDeckFx (deckFx);
     d.setViewLayout (view, view == ViewLayout::traktor && showWaveforms);

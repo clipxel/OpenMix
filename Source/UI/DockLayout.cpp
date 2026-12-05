@@ -405,6 +405,21 @@ bool DockLayout::move (DockNode& root, PanelId what, PanelId target, Zone zone)
 }
 
 //==============================================================================
+DockNode DockLayout::videoPreset()
+{
+    // Mariano's arrangement (5/12/2026): low waveforms, tall decks (room for the video previews,
+    // 519 : 371 against the browser), the effects row under the decks.
+    auto tree = preset (ViewLayout::virtualDj);
+    if (tree.children.size() >= 3)
+    {
+        auto& w = tree.children[0];
+        w.px = w.defaultPx = 84;
+        auto& d = tree.children[1];
+        d.weight = d.defaultWeight = 0.5375f * 519.0f / 371.0f;
+    }
+    return tree;
+}
+
 DockNode DockLayout::preset (ViewLayout view)
 {
     using P = PanelId;

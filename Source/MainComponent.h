@@ -56,6 +56,7 @@ public:
     void showNoticeForSnapshot (const juce::String& kind, double atSeconds);
     std::unique_ptr<juce::Component> gridEditorForSnapshot() { return deckA.makeGridEditor(); }
     void showAutoMixForSnapshot()                 { automixOpen = true; automix.add (libraryView.visibleTracks()); resized(); frame(); }
+    void setMixerTabForSnapshot (int t)            { mixer.setVdjTabForSnapshot (t); }
     void setViewForSnapshot (int value)           { current.layout = (om::ViewLayout) juce::jlimit (0, (int) om::viewLayoutNames.size() - 1, value); resized(); }
     void setFxModeForSnapshot (int m)             { setFxMode (m); }
     void showVideoForSnapshot (const juce::StringArray& clips)
@@ -145,7 +146,10 @@ private:
     std::array<om::DockNode, om::viewLayoutNames.size()> presetDocks;
     std::vector<CustomDock> customDocks;
     int activeCustom = -1;                       // −1: the built-in arrangement of current.layout
-    om::DockNode& activeDock()                   { return activeCustom >= 0 ? customDocks[(size_t) activeCustom].tree : presetDocks[(size_t) current.layout]; }
+    om::DockNode videoDock;                      // the OpenMix view with VIDEO on has its own arrangement
+    bool usesVideoDock() const                   { return activeCustom < 0 && showVideo && current.layout == om::ViewLayout::virtualDj; }
+    om::DockNode& activeDock()                   { return activeCustom >= 0 ? customDocks[(size_t) activeCustom].tree
+                                                        : usesVideoDock() ? videoDock : presetDocks[(size_t) current.layout]; }
     om::DockLayout::Host dockHost();
     std::vector<om::DockLayout::Placed> dockPlaced;
     std::vector<om::DockLayout::Handle> dockHandles;

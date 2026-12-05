@@ -109,14 +109,21 @@ public:
 
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int, int) override;
-    void fileDragEnter (const juce::StringArray&, int, int) override  { dragOver = true; repaint(); }
-    void fileDragExit (const juce::StringArray&) override              { dragOver = false; repaint(); }
+    void fileDragEnter (const juce::StringArray& f, int x, int y) override { fileDragMove (f, x, y); }
+    void fileDragMove (const juce::StringArray& f, int x, int y) override;
+    void fileDragExit (const juce::StringArray&) override              { setDragArea ({}); }
     bool isInterestedInDragSource (const SourceDetails&) override;
     void itemDropped (const SourceDetails&) override;
-    void itemDragEnter (const SourceDetails&) override                 { dragOver = true; repaint(); }
-    void itemDragExit (const SourceDetails&) override                  { dragOver = false; repaint(); }
+    void itemDragEnter (const SourceDetails& d) override               { itemDragMove (d); }
+    void itemDragMove (const SourceDetails& d) override                { setDragArea (dropArea (d.localPosition.toInt(), false)); }
+    void itemDragExit (const SourceDetails&) override                  { setDragArea ({}); }
 
 private:
+    juce::Rectangle<int> dragArea;                                  // what a drop here would land on (highlighted)
+    void setDragArea (juce::Rectangle<int> a)                       { if (a != dragArea) { dragArea = a; repaint(); } }
+    juce::Rectangle<int> dropArea (juce::Point<int> at, bool clips) const;
+    int padAt (juce::Point<int> at) const;
+
     enum class PadMode { hotCue = 0, roll, loop, savedLoop, jump, cueLoop, slicer, slicerLoop, sampler, velocitySampler, stems, video };
     static constexpr int numPadModes = 12;
     static constexpr std::array padPageOrder { PadMode::hotCue, PadMode::roll, PadMode::slicer, PadMode::sampler,
@@ -195,8 +202,9 @@ private:
     juce::String padPageName (PadMode) const;
     std::array<std::unique_ptr<Button>, 8> pads;
     PadMode padMode = PadMode::hotCue;
+    PadMode padBeforeVideo = PadMode::hotCue;
 
-    bool showJog = true, dense = false, dragOver = false;
+    bool showJog = true, dense = false;
     juce::String message;
     bool messageIsError = false;
     juce::uint32 messageUntil = 0;
@@ -209,6 +217,7 @@ private:
     // pitch and CUE / PLAY / SYNC on the mixer side).
     bool deckFxRows = false, vdjLayout = false;
     void layoutVirtualDj (juce::Rectangle<int> body);
+    void layoutVideoDeck (juce::Rectangle<int> body);
     struct FxRow
     {
         Button type { "ECHO" };                    // clic: effect on / off

@@ -141,13 +141,22 @@ void Button::paintButton (juce::Graphics& g, bool over, bool down)
             g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
             g.drawImage (image, juce::RectanglePlacement (juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination)
                                     .appliedTo (image.getBounds().toFloat(), faceBounds));
-            g.setColour (juce::Colours::black.withAlpha (over ? 0.25f : 0.4f));
+            // A picture pad playing (full pad colour) shows its thumbnail bright; a loaded one that is
+            // off stays dark, so the two never look alike.
+            const bool playing = padColour.has_value() && padColour->getFloatAlpha() > 0.9f;
+            g.setColour (juce::Colours::black.withAlpha (playing ? (over ? 0.0f : 0.08f) : (over ? 0.5f : 0.68f)));
             g.fillRect (faceBounds);
         }
         if (padColour.has_value())
         {
+            const bool playing = padColour->getFloatAlpha() > 0.9f;
+            if (playing)
+            {
+                g.setColour (padColour->withAlpha (0.35f));
+                g.drawRoundedRectangle (faceBounds.reduced (2.5f), radius, 5.0f);
+            }
             g.setColour (*padColour);
-            g.drawRoundedRectangle (faceBounds.reduced (1.0f), radius, 2.0f);
+            g.drawRoundedRectangle (faceBounds.reduced (1.0f), radius, playing ? 3.0f : 1.0f);
         }
         content = juce::Colours::white;
     }

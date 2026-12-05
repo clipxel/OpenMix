@@ -37,7 +37,7 @@ void ChannelStrip::prepare (double sampleRate, int maxBlock)
     svf.prepare (spec);
     svf.setResonance (0.95f);
 
-    for (auto* s : { &gLow, &gMid, &gHigh, &gTrim, &filterMix })
+    for (auto* s : { &gLow, &gMid, &gHigh, &gTrim, &filterMix, &eqMix })
         s->reset (sampleRate, 0.02);
 
     gLow.setCurrentAndTargetValue (1.0f);
@@ -45,6 +45,7 @@ void ChannelStrip::prepare (double sampleRate, int maxBlock)
     gHigh.setCurrentAndTargetValue (1.0f);
     gTrim.setCurrentAndTargetValue (1.0f);
     filterMix.setCurrentAndTargetValue (0.0f);
+    eqMix.setCurrentAndTargetValue (0.0f);
 }
 
 juce::String ChannelStrip::colorName (Color c)
@@ -69,6 +70,13 @@ void ChannelStrip::processPreFader (float* l, float* r, int n, double deckBpm)
     gLow.setTargetValue  (flat ? 1.0f : eqKnobToGain (eqLow.load()));
     gMid.setTargetValue  (flat ? 1.0f : eqKnobToGain (eqMid.load()));
     gHigh.setTargetValue (flat ? 1.0f : eqKnobToGain (eqHigh.load()));
+    // With the three bands centred (±0.25 dB, a physical knob is never exactly at 12 o'clock) the
+    // signal skips the crossover: splitting and summing the bands is flat in level but turns the
+    // phase, and on loud masters that raises the peaks several dB and feeds the limiter.
+    {
+        auto off = [] (float g) { return std::abs (g - 1.0f) > 0.03f; };
+        eqMix.setTargetValue (! flat && (off (eqKnobToGain (eqLow.load())) || off (eqKnobToGain (eqMid.load())) || off (eqKnobToGain (eqHigh.load()))) ? 1.0f : 0.0f);
+    }
 
     // Sound Color: each colour also uses part of the filter (as on club mixers).
     const auto color = (Color) colorType.load();
@@ -112,6 +120,7 @@ void ChannelStrip::processPreFader (float* l, float* r, int n, double deckBpm)
         const float trim = gTrim.getNextValue();
         const float glo = gLow.getNextValue(), gmi = gMid.getNextValue(), ghi = gHigh.getNextValue();
         const float fm = filterMix.getNextValue();
+        const float em = eqMix.getNextValue();
 
         for (int c = 0; c < 2; ++c)
         {
@@ -121,6 +130,7 @@ void ChannelStrip::processPreFader (float* l, float* r, int n, double deckBpm)
             highSplit.processSample (c, rest, mid, hi);
             lo = lowAllpass.processSample (c, lo);
             float y = lo * glo + mid * gmi + hi * ghi;
+            y = x + em * (y - x);
 
             if (fm > 0.0f)
                 y = y + fm * (svf.processSample (c, y) - y);

@@ -73,6 +73,8 @@ public:
 
     /** The built-in arrangements, one per view. */
     static DockNode preset (ViewLayout);
+    /** The OpenMix view with VIDEO on (Mariano's arrangement): low waveforms, tall decks for the previews. */
+    static DockNode videoPreset();
 
     static juce::Point<int> minimumOf (const DockNode&, const Host&);
 

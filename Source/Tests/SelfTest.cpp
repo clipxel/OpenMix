@@ -178,6 +178,76 @@ static void audioQualityTests (Report& rep)
                    "antes (Hermite): " + juce::String (hermDb, 1) + " dB");
     }
 
+    // Key lock with the pitch moved: same pitch, and a loud clipped master keeps its peaks
+    // (the phase vocoder raised them several dB and the limiter squashed the track).
+    {
+        auto tone = sineTrack (1000.0, 48000.0, 4.0, 0.5f);
+        Deck d (0);
+        d.prepare (sr);
+        d.setTrack (tone);
+        d.setKeyLock (true);
+        d.setPitch (0.03);
+        d.setPlaying (true);
+        const auto y = capture (d, 1.5);
+        const std::vector<float> tail (y.begin() + (long) (y.size() / 3), y.end());
+        const double db = sineResidualDb (tail, 1000.0, sr, 4800);
+        rep.check (db < -40.0, "Key lock +3 %, tono 1 kHz: sigue en 1 kHz, THD+N "_u + juce::String (db, 1) + " dB");
+
+        // Pitch fader all the way down (range ±100 %) with key lock and back: the deck stops at 0
+        // and plays again when the fader returns (the stretcher used to run ahead and go silent).
+        {
+            Deck z (0);
+            z.prepare (sr);
+            z.setTrack (tone);
+            z.setKeyLock (true);
+            z.setPitchRange (1.0);
+            z.setPlaying (true);
+            capture (z, 0.5);
+            for (int k = 1; k <= 20; ++k) { z.setPitch (-0.05 * k); capture (z, 0.05); }
+            capture (z, 0.3);
+            const double p0 = z.getPosition();
+            capture (z, 0.5);
+            const double moved = std::abs (z.getPosition() - p0) * 1000.0;
+            for (int k = 19; k >= 0; --k) { z.setPitch (-0.05 * k); capture (z, 0.05); }
+            const auto back = capture (z, 0.6);
+            double e = 0.0;
+            for (size_t i = back.size() / 2; i < back.size(); ++i) e += (double) back[i] * back[i];
+            const double rms = std::sqrt (e / (double) (back.size() / 2));
+            rep.check (moved < 1.0 && rms > 0.3, "Key lock con el pitch a −100 %: se detiene y vuelve a sonar",
+                       "se movió " + juce::String (moved, 2) + " ms, nivel al volver " + juce::String (rms, 3));
+        }
+
+        auto loud = sineTrack (60.0, 48000.0, 6.0, 1.0f);
+        juce::Random rnd (11);
+        float inPeak = 0.0f;
+        for (int i = 0; i < loud->audio.getNumSamples(); ++i)
+        {
+            const double tt = i / 48000.0, beat = std::fmod (tt, 0.5);
+            const double kick = std::exp (-beat * 18.0) * std::sin (juce::MathConstants<double>::twoPi * (50.0 + 90.0 * std::exp (-beat * 30.0)) * beat);
+            const double v = 1.8 * kick + 0.7 * std::sin (juce::MathConstants<double>::twoPi * 110.0 * tt)
+                           + 0.35 * std::sin (juce::MathConstants<double>::twoPi * 2300.0 * tt) + 0.25 * (rnd.nextFloat() * 2.0f - 1.0f);
+            const float x = (float) std::tanh (1.6 * v) * 0.99f;               // a loud, clipped master
+            loud->audio.setSample (0, i, x);
+            loud->audio.setSample (1, i, x);
+            inPeak = juce::jmax (inPeak, std::abs (x));
+        }
+        for (const double p : { 0.03, -0.04 })
+        {
+            Deck dl (0);
+            dl.prepare (sr);
+            dl.setTrack (loud);
+            dl.setKeyLock (true);
+            dl.setPitch (p);
+            dl.setPlaying (true);
+            const auto out = capture (dl, 4.0);
+            float outPeak = 0.0f;
+            for (auto v : out) outPeak = juce::jmax (outPeak, std::abs (v));
+            const double rise = juce::Decibels::gainToDecibels (outPeak / inPeak);
+            rep.check (rise < 0.5, "Key lock con pitch "_u + (p > 0 ? "+" : "") + juce::String (p * 100.0, 0)
+                                   + " % no sube los picos de un master fuerte", juce::String (rise, 2) + " dB");
+        }
+    }
+
     // Pitch +8 % on a 1 kHz tone.
     {
         auto t = sineTrack (1000.0, 48000.0, 4.0, 0.5f);
@@ -1273,6 +1343,78 @@ int runGainScan (const juce::File& folder, float targetLufs)
     return 0;
 }
 
+/** Diagnostic: one track through the whole engine (channel, key lock, stem EQ, master, limiter), as the app plays it. */
+int runChainTest (const juce::File& audio)
+{
+    AudioEngine probe;
+    const auto t0 = decode (probe, audio);
+    if (t0 == nullptr) { std::cout << "No se pudo leer el audio" << std::endl; return 1; }
+    auto t = std::const_pointer_cast<LoadedTrack> (t0);
+    t->loudnessLufs = Analysis::integratedLoudness (t->audio, t->sampleRate);
+    t->truePeakDb = Analysis::truePeakDb (t->audio);
+    const float pk = juce::jmax (t->audio.getMagnitude (0, 0, t->numSamples()), t->audio.getMagnitude (1, 0, t->numSamples()));
+    t->samplePeakDb = juce::Decibels::gainToDecibels ((double) pk, -100.0);
+    std::cout << audio.getFileName() << ": " << juce::String (t->loudnessLufs, 1) << " LUFS, pico " << juce::String (t->samplePeakDb, 1)
+              << " dBFS, TP " << juce::String (t->truePeakDb, 1) << " dBTP, " << t->sampleRate << " Hz" << std::endl;
+    {
+        Deck d (0);
+        d.prepare (sr);
+        d.setTrack (t);
+        d.seek (juce::jmin (30.0, t->lengthSeconds() * 0.15));
+        d.setPlaying (true);
+        std::vector<float> l (block), r (block);
+        float p = 0.0f;
+        for (int k = 0; k < (int) (90.0 * sr / block); ++k)
+        {
+            d.render (l.data(), r.data(), block);
+            for (int i = 0; i < block; ++i) p = juce::jmax (p, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]));
+        }
+        std::cout << "  deck solo (sin canal ni master): pico " << juce::String (juce::Decibels::gainToDecibels (p), 1) << " dBFS" << std::endl;
+    }
+    struct V { const char* name; bool lock, stemEq; double pitch; };
+    for (const V v : { V { "solo", false, false, 0.0 }, V { "key lock", true, false, 0.0 }, V { "EQ de stems", false, true, 0.0 },
+                       V { "key lock + EQ de stems", true, true, 0.0 }, V { "key lock + pitch +2 %", true, false, 0.02 }, V { "pitch +2 % sin key lock", false, false, 0.02 }, V { "key lock + pitch -3 %", true, false, -0.03 }, V { "SIN LIMITADOR", false, false, 0.0 }, V { "SIN LIMITADOR NI FX", false, false, 0.0 } })
+    {
+        AudioEngine eng;
+        eng.prepareForTest (sr, block);
+        eng.setAutoGainTarget (-9.0f);
+        eng.stemEq = v.stemEq;
+        if (juce::String (v.name).startsWith ("SIN LIMITADOR"))
+        {
+            if (juce::String (v.name).contains ("FX"))
+                for (int k = 0; k < 3; ++k) eng.deckFx (0, k).enabled = false;
+            std::cout << "  fx0 " << (int) eng.deckFx (0, 0).enabled.load() << (int) eng.deckFx (0, 1).enabled.load() << (int) eng.deckFx (0, 2).enabled.load() << std::endl;
+            eng.limiter().enabled = false;
+            std::cout << "  gain " << eng.channel (0).trimDb.load() << " fader " << eng.channel (0).fader.load() << " master " << eng.masterDb.load()
+                      << " xf " << eng.crossfader.load() << std::endl;
+        }
+        auto& d = eng.deck (0);
+        d.setTrack (t);
+        eng.setAutoGain (true);
+        d.setKeyLock (v.lock);
+        d.setPitch (v.pitch);
+        d.seek (juce::jmin (30.0, t->lengthSeconds() * 0.15));
+        d.setPlaying (true);
+        std::vector<float> l (block), r (block);
+        float* outs[2] = { l.data(), r.data() };
+        double over1 = 0, over3 = 0, total = 0, maxRed = 0;
+        float outPk = 0.0f;
+        const int blocks = (int) (90.0 * sr / block);
+        for (int k = 0; k < blocks; ++k)
+        {
+            eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs, 2, block, {});
+            const double red = std::abs (eng.limiter().drainReductionDb());
+            maxRed = juce::jmax (maxRed, red);
+            over1 += red > 1.0; over3 += red > 3.0; total += 1;
+            for (int i = 0; i < block; ++i) outPk = juce::jmax (outPk, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]));
+        }
+        std::cout << "  " << juce::String (v.name).paddedRight (' ', 24) << " auto-gain " << juce::String (eng.channel (0).autoTrimDb, 1)
+                  << " dB · limitador >1 dB " << juce::String (100.0 * over1 / total, 1) << " %, >3 dB " << juce::String (100.0 * over3 / total, 1)
+                  << " %, max " << juce::String (maxRed, 1) << " dB · salida pico " << juce::String (juce::Decibels::gainToDecibels (outPk), 1) << " dBFS" << std::endl;
+    }
+    return 0;
+}
+
 /** Diagnostic: how much each part of the deck path changes a real track (key lock, stem EQ, limiter). */
 int runQualityTest (const juce::File& audio)
 {
@@ -1869,6 +2011,31 @@ int runSelfTest (const juce::File& trackA, const juce::File& trackB, const juce:
         rep.check (std::abs (a + 0.5f) < 0.01f && std::abs (b - 5.5f) < 0.01f && std::abs (c + 2.5f) < 0.01f,
                    "Auto-gain: sube un tema solo hasta donde le alcanza el margen, baja los fuertes al nivel",
                    juce::String (a, 1) + " / " + juce::String (b, 1) + " / " + juce::String (c, 1) + " dB");
+    }
+
+    std::cout << "== EQ centrado transparente" << std::endl;
+    {
+        // A loud, clipped master through the channel with the EQ centred (a physical knob slightly off
+        // centre too) must come out exactly as it went in: the band split would raise its peaks.
+        ChannelStrip ch;
+        ch.prepare (sr, block);
+        ch.eqLow = 0.497f; ch.eqMid = 0.5f; ch.eqHigh = 0.503f;
+        std::vector<float> l (block), r (block), l0 (block), r0 (block);
+        double maxDiff = 0.0;
+        juce::Random rnd (7);
+        for (int k = 0; k < 200; ++k)
+        {
+            for (int i = 0; i < block; ++i)
+            {
+                const double tt = (double) (k * block + i) / sr;
+                const float x = juce::jlimit (-1.0f, 1.0f, (float) (2.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 55.0 * tt)
+                                                                 + 0.6 * std::sin (2.0 * juce::MathConstants<double>::pi * 3100.0 * tt)) + 0.1f * rnd.nextFloat());
+                l[(size_t) i] = r[(size_t) i] = l0[(size_t) i] = r0[(size_t) i] = x;
+            }
+            ch.processPreFader (l.data(), r.data(), block, 120.0);
+            for (int i = 0; i < block; ++i) maxDiff = juce::jmax (maxDiff, (double) std::abs (l[(size_t) i] - l0[(size_t) i]));
+        }
+        rep.check (maxDiff < 1.0e-6, "EQ al centro: el sonido pasa intacto (sin subir picos)", juce::String (maxDiff, 8));
     }
 
     std::cout << "== Margen al mezclar" << std::endl;

@@ -25,6 +25,8 @@ public:
         if (pr > peakR.load (std::memory_order_relaxed)) peakR.store (pr, std::memory_order_relaxed);
         const auto pm = juce::jmax (pl, pr);
         if (pm > peakCtl.load (std::memory_order_relaxed)) peakCtl.store (pm, std::memory_order_relaxed);
+        if (pl > peakL2.load (std::memory_order_relaxed)) peakL2.store (pl, std::memory_order_relaxed);
+        if (pr > peakR2.load (std::memory_order_relaxed)) peakR2.store (pr, std::memory_order_relaxed);
         if (pl >= clipThreshold || pr >= clipThreshold) clipped.store (true, std::memory_order_relaxed);
     }
 
@@ -34,10 +36,13 @@ public:
     /** Controller VU LEDs: a second, independent reader (louder channel, since its last call). */
     float drainController() noexcept           { return peakCtl.exchange (0.0f); }
 
+    /** A second on-screen reader (the top bar's master VU), independent of drain(). */
+    std::pair<float, float> drainSecondary() noexcept { return { peakL2.exchange (0.0f), peakR2.exchange (0.0f) }; }
+
     static constexpr float clipThreshold = 0.999f; // ≈ 0 dBFS
 
 private:
-    std::atomic<float> peakL { 0.0f }, peakR { 0.0f }, peakCtl { 0.0f };
+    std::atomic<float> peakL { 0.0f }, peakR { 0.0f }, peakCtl { 0.0f }, peakL2 { 0.0f }, peakR2 { 0.0f };
     std::atomic<bool> clipped { false };
 };
 

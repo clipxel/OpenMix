@@ -8,9 +8,16 @@ namespace om
 void WavePaint::drawBands (juce::Graphics& g, const WaveformData& w, juce::Rectangle<float> area,
                            double start, double spp, float alpha)
 {
-    const int cols = (int) area.getWidth();
-    if (cols <= 0 || w.isEmpty())
+    if (area.getWidth() < 1.0f || w.isEmpty() || spp <= 0.0)
         return;
+
+    // Columns are fixed to the track (column k always covers the same audio), and the drawing slides
+    // by the fraction of a pixel. Grouping the frames anew from the scroll position on every frame
+    // made the peaks shimmer as the waveform moved.
+    const double startCol = start / spp;
+    const double base = std::floor (startCol);
+    const float frac = (float) (startCol - base);
+    const int cols = (int) std::ceil (area.getWidth()) + 2;
 
     const double fps = WaveformData::framesPerSecond;
     const int nf = w.numFrames();
@@ -21,7 +28,7 @@ void WavePaint::drawBands (juce::Graphics& g, const WaveformData& w, juce::Recta
 
     for (int x = 0; x < cols; ++x)
     {
-        const double t0 = start + (double) x * spp;
+        const double t0 = (base + (double) x) * spp;
         int f0 = (int) std::floor (t0 * fps);
         int f1 = juce::jmax (f0 + 1, (int) std::floor ((t0 + spp) * fps));
         if (f1 <= 0 || f0 >= nf) continue;
@@ -40,14 +47,17 @@ void WavePaint::drawBands (juce::Graphics& g, const WaveformData& w, juce::Recta
         hi[(size_t) x] = (float) h / 255.0f;
     }
 
+    const float x0 = area.getX() - frac;
+    juce::Graphics::ScopedSaveState clip (g);
+    g.reduceClipRegion (area.toNearestIntEdges());
     auto layer = [&] (const std::vector<float>& v, float scale, juce::Colour c)
     {
         juce::Path p;
-        p.startNewSubPath (area.getX(), cy);
+        p.startNewSubPath (x0, cy);
         for (int x = 0; x < cols; ++x)
-            p.lineTo (area.getX() + (float) x + 0.5f, cy - v[(size_t) x] * half * scale);
+            p.lineTo (x0 + (float) x + 0.5f, cy - v[(size_t) x] * half * scale);
         for (int x = cols - 1; x >= 0; --x)
-            p.lineTo (area.getX() + (float) x + 0.5f, cy + v[(size_t) x] * half * scale);
+            p.lineTo (x0 + (float) x + 0.5f, cy + v[(size_t) x] * half * scale);
         p.closeSubPath();
         g.setColour (c.withMultipliedAlpha (alpha));
         g.fillPath (p);
@@ -68,7 +78,7 @@ ScrollingWaveform::ScrollingWaveform (Deck& d) : deck (d)
 void ScrollingWaveform::refresh()
 {
     const auto t = deck.getTrack().get();
-    const auto p = deck.getPosition();
+    const auto p = deck.getDisplayPosition();
     if (std::abs (p - lastPos) > 1.0e-9 || t != lastTrack)
     {
         lastPos = p;
@@ -98,7 +108,7 @@ void ScrollingWaveform::paint (juce::Graphics& g)
         return;
     }
 
-    const double pos = deck.getPosition();
+    const double pos = deck.getDisplayPosition();
     const double visible = trackSecondsVisible();
     const double spp = visible / juce::jmax (1.0f, r.getWidth());
     const double start = pos - (double) (r.getWidth() * 0.5f) * spp;
@@ -127,7 +137,7 @@ void ScrollingWaveform::paint (juce::Graphics& g)
         {
             const bool down = std::fmod (std::abs (b), 4.0) < 0.01;
             if (dense && ! down) continue;
-            const float x = std::round (xOf (grid.timeOfBeat (b)));
+            const float x = xOf (grid.timeOfBeat (b));
             g.setColour (colour (down ? Col::waveDownbeat : Col::waveBeat).withAlpha (down ? 0.55f : 0.45f));
             g.fillRect (juce::Rectangle<float> (x, r.getY(), 1.0f, r.getHeight()));
         }
@@ -141,7 +151,7 @@ void ScrollingWaveform::paint (juce::Graphics& g)
         for (double b = std::ceil (grid.beatAt (start)); grid.timeOfBeat (b) <= end; b += 1.0)
         {
             const bool down = std::fmod (std::abs (b), 4.0) < 0.01;
-            const float x = std::round (xOf (grid.timeOfBeat (b)));
+            const float x = xOf (grid.timeOfBeat (b));
             g.setColour (colour (down ? Col::textPrimary : Col::textTertiary).withAlpha (down ? 0.75f : 0.5f));
             const float len = down ? 6.0f : 3.0f;
             g.fillRect (juce::Rectangle<float> (x, r.getY(), 1.0f, len));
@@ -171,8 +181,8 @@ void ScrollingWaveform::paint (juce::Graphics& g)
         if (x < r.getX() - 20 || x > r.getRight()) continue;
         const auto c = Theme::hotCueColour (i);
         g.setColour (c.withAlpha (0.9f));
-        g.fillRect (juce::Rectangle<float> (std::round (x), r.getY(), 1.0f, r.getHeight()));
-        auto flag = juce::Rectangle<float> (std::round (x), r.getY(), 13.0f, 12.0f);
+        g.fillRect (juce::Rectangle<float> (x, r.getY(), 1.0f, r.getHeight()));
+        auto flag = juce::Rectangle<float> (x, r.getY(), 13.0f, 12.0f);
         g.fillRoundedRectangle (flag, 2.0f);
         Text::draw (g, juce::String::charToString ((juce::juce_wchar) ('A' + i)), flag, flagFont, colour (Col::textOnAccent),
                     juce::Justification::centred, false);
@@ -338,7 +348,7 @@ void WaveformStrip::paint (juce::Graphics& g)
         if (lastDelta < 1.0)
         {
             auto& deckA = top();
-            const double beatMs = deckA.getGrid().isValid() ? 60000.0 / (deckA.getGrid().bpmAt (deckA.getPosition()) * deckA.getTempoRatio()) : 500.0;
+            const double beatMs = deckA.getGrid().isValid() ? 60000.0 / juce::jmax (1.0, deckA.getGrid().bpmAt (deckA.getPosition()) * deckA.getTempoRatio()) : 500.0;
             const double ms = lastDelta * beatMs;
             const bool locked = std::abs (ms) < 10.0;
             const float x = cx + (float) lastDelta * bar.getWidth();
