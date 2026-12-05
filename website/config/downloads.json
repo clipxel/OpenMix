@@ -1,23 +1,23 @@
 {
-  "version": "3.0.0",
-  "released": "2026-12-04",
+  "version": "3.1.0",
+  "released": "2026-12-05",
   "repo": "clipxel/OpenMix",
   "platforms": {
     "mac": {
       "release": true,
-      "file": "OpenMix-3.0.0-macOS-universal.dmg",
-      "size": "44,5 MB",
+      "file": "OpenMix-3.1.0-macOS-universal.dmg",
+      "size": "45,2 MB",
       "requirements": "macOS 12 o posterior · Apple Silicon e Intel"
     },
     "windows": {
       "release": true,
-      "file": "OpenMix-3.0.0-Windows-Setup.exe",
+      "file": "OpenMix-3.1.0-Windows-Setup.exe",
       "size": "21,9 MB",
       "requirements": "Windows 10 u 11 · 64 bits"
     },
     "linux": {
       "release": true,
-      "file": "OpenMix-3.0.0-Linux-x86_64.tar.gz",
+      "file": "OpenMix-3.1.0-Linux-x86_64.tar.gz",
       "size": "30,3 MB",
       "requirements": "x86_64 · ALSA o JACK"
     }
