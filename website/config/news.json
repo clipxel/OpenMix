@@ -2,6 +2,12 @@
   "_comment": "Noticias de la portada, de la más nueva a la más vieja. tag: Próximamente, Novedad, Versión… link es opcional.",
   "news": [
     {
+      "date": "2026-12-06",
+      "tag": "Versión",
+      "title": "OpenMix 3.1.1: SYNC al BPM real y decks unidos",
+      "text": "El SYNC ahora lleva siempre al BPM real del otro tema: si uno está en 130 y el otro en 80, el sincronizado va a 80, nunca al doble ni a la mitad. Se prende y se apaga con el mismo botón, aunque el tema esté sonando. Con SYNC en un deck, ese deck sigue el pitch del otro; con SYNC en los dos, quedan unidos: mover el pitch de cualquiera, o volverlo a 0, mueve a los dos juntos, ideal para hacer subidas. Además, el FILTER del mixer es más fuerte: bajado o subido del todo, el canal queda casi mudo, como en los mixers de club."
+    },
+    {
       "date": "2026-12-04",
       "tag": "Versión",
       "title": "OpenMix 3.0: una vista principal nueva y las vistas de Serato, rekordbox y Traktor",
